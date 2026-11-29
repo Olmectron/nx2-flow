@@ -21,7 +21,7 @@ card and how the two programs talk.
    game's `mods/` folder (or the set `game.cfg` names). The files' own bytes stay in the NUP file: a read of the image is
    answered from there. A file kept packed in the NUP file is unpacked whole the first time it is read.
 4. Reads the game's own table of heaps, where it has one, to know what to tell it of memory.
-5. Starts the game, with its saved data, log and crash report in the game's folder (`/nx2-flow/<title id>/`).
+5. Starts the game, with its saved data, log and crash report in the game's folder (`/switch/nx2-flow/<title id>/`, or `/nx2-flow/<title id>/` on a card that already has that folder).
 
 ## Limits
 
@@ -43,8 +43,8 @@ python tools/build_loader.py          # out/nx2-game.nro
 
 ## Trying it without the menu
 
-Started with no file named, the loader runs the NUP file that `/nx2-flow/next.txt` names (one line, a path of the card:
-`sdmc:/nx2-flow/games/Some Game.nup`).
+Started with no file named, the loader runs the NUP file that `next.txt` names (one line, a path of the card), from
+`/nx2-flow/next.txt` if that is there, else `/config/nx2-flow/next.txt`.
 
 ## A NUP file in parts
 

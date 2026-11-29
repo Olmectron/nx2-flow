@@ -15,11 +15,49 @@
 
 #include "images.h"
 #include "nup.h"
+#include "nx2_paths.h"
 
 namespace Flow {
+
+const char* kHome = NX2_FLOW_DATA;
+const char* kDefaultGames = NX2_FLOW_DATA "/games";
+const char* kConfig = NX2_FLOW_CONFIG;
+const char* kCovers = NX2_FLOW_CONFIG "/covers";
+const char* kCache = NX2_FLOW_CONFIG "/cache";
+const char* kMenuCfg = NX2_FLOW_CONFIG "/menu.cfg";
+const char* kTransferLog = NX2_FLOW_CONFIG "/transfer.log";
+
 namespace {
 
 std::string g_root = "sdmc:";
+char g_home[32];
+char g_games[40];
+char g_config[32];
+char g_covers[40];
+char g_cache[40];
+char g_cfg[48];
+char g_transfer[48];
+
+void ResolveCardPaths() {
+    const int legacy = nx2_flow_legacy_used(g_root.c_str());
+    const char* data = legacy ? NX2_FLOW_LEGACY : NX2_FLOW_DATA;
+    const char* config = legacy ? NX2_FLOW_LEGACY : NX2_FLOW_CONFIG;
+    std::snprintf(g_home, sizeof g_home, "%s", data);
+    std::snprintf(g_games, sizeof g_games, "%s/games", data);
+    std::snprintf(g_config, sizeof g_config, "%s", config);
+    std::snprintf(g_covers, sizeof g_covers, "%s/covers", config);
+    std::snprintf(g_cache, sizeof g_cache, "%s/cache", config);
+    std::snprintf(g_cfg, sizeof g_cfg, "%s/menu.cfg", config);
+    std::snprintf(g_transfer, sizeof g_transfer, "%s/transfer.log", config);
+    kHome = g_home;
+    kDefaultGames = g_games;
+    kConfig = g_config;
+    kCovers = g_covers;
+    kCache = g_cache;
+    kMenuCfg = g_cfg;
+    kTransferLog = g_transfer;
+}
+
 
 std::string Lower(std::string s) {
     for (char& c : s) {
@@ -79,6 +117,7 @@ const std::string& CardRoot() {
 
 void SetCardRoot(std::string root) {
     g_root = std::move(root);
+    ResolveCardPaths();
 }
 
 std::string OnCard(const std::string& card_path) {

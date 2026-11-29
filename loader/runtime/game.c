@@ -26,6 +26,7 @@
 #include "spinlock.h"
 #include "nupparts.h"  // (a NUP file kept in parts, for a card that takes no file of 4 GB)
 #include "nup_title.h"
+#include "nx2_paths.h"
 void nx2_log(const char *fmt, ...);
 void nx2_log_flush(void);
 s64 nx2_zbic_to_zstd(const u8 *data, u64 size, u8 *out, u64 room);  // zbic.c
@@ -46,13 +47,15 @@ Nx2Module nx2_modules[MODULES];
 Nx2Image nx2_images[MODULES];
 unsigned nx2_module_count;
 int nx2_whole;
-static char home[40] = "/nx2-flow/unknown";
+static char home[48] = NX2_FLOW_DATA "/unknown";
+static char data_root[24] = NX2_FLOW_DATA;
 static char module_names[MODULES][12];
 static char modset[64];  // (game.cfg: the folder under modsets/ to lay over the game; empty: mods/)
 static char save[80] = "save";  // (game.cfg: the slot of saved data in use: "save", or "saves/<slot>")
 const char *nx2_game_save(void) { return save; }
 
 const char *nx2_home(void) { return home; }
+const char *nx2_data_root(void) { return data_root; }
 const char *nx2_file(const char *name) {
     static char ring[8][192];
     static u32 next;
@@ -1541,8 +1544,21 @@ int nx2_game_open(const char *path) {
     static const char hex[] = "0123456789abcdef";
     for (int k = 0; k < 16; k++) nx2_game_id[k] = hex[title >> (60 - 4 * k) & 15];
     nx2_game_id[16] = 0;
-    strcpy(home, "/nx2-flow/"), strcat(home, nx2_game_id);
-    mkdir("sdmc:/nx2-flow", 0777);
+    if (nx2_flow_game_home(home, sizeof home, "sdmc:", nx2_game_id) < 0)
+        snprintf(home, sizeof home, "%s/%s", NX2_FLOW_DATA, nx2_game_id);
+    {
+        const char *slash = strrchr(home, '/');
+        size_t n = slash && slash != home ? (size_t)(slash - home) : 0;
+        if (n && n < sizeof data_root) {
+            memcpy(data_root, home, n);
+            data_root[n] = 0;
+        } else {
+            strcpy(data_root, NX2_FLOW_DATA);
+        }
+    }
+    mkdir("sdmc:/switch", 0777);
+    mkdir("sdmc:/switch/nx2-flow", 0777);
+    if (nx2_flow_legacy_used("sdmc:")) mkdir("sdmc:/nx2-flow", 0777);
     {
         char dir[96];
         snprintf(dir, sizeof dir, "sdmc:%s", home);

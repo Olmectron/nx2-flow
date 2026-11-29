@@ -27,7 +27,7 @@ void lfs_support(LfsSupport* out);
 /// A game to start.
 typedef struct {
     const char* home;       // the game's own folder: exefs/ (or exefs.nsp) and romfs.bin (or romfs/), as the C library takes it
-    const char* data;       // nx2-flow's folder of the game (sdmc:/nx2-flow/<id>): its log is written there
+    const char* data;       // nx2-flow's folder of the game (sdmc:/switch/nx2-flow/<id>, or /nx2-flow/<id>): its log is written there
     const char* saves;      // the folder of its saves on the card, one folder per user in it
     const char* mods;       // a folder of files laid over the game's (moved in as romfs/), or NULL
     const char* name;       // as shown
@@ -54,7 +54,7 @@ int lfs_launch(const LfsGame* g, char* msg, size_t size);
 int lfs_enlarge(char* msg, size_t size);
 
 /// What an earlier start moved, put back (nx2-flow's, and nx2-layered's own). 0: done, or there was nothing; -1: not all
-/// could be: `msg` says what. Its log is sdmc:/nx2-flow/layered-restore.txt.
+/// could be: `msg` says what. Its log is layered-restore.txt in the menu's config folder.
 int lfs_put_back(char* msg, size_t size);
 /// Whether a start's moves are still in place (the menu then puts them back before anything else).
 int lfs_in_place(void);

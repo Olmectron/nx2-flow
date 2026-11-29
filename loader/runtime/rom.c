@@ -21,7 +21,7 @@
 #ifdef NX2_LOADER
 // (the game loader: the game's files are the NUP file's own, put together as an image as they are read, game.c; the places below
 // that name a port's image and its mods folder on the card are not come to)
-#define NX2_HOME "/nx2-flow/none"
+#define NX2_HOME "/switch/nx2-flow/none"
 #endif
 #define ROM_OBJECT 0x4E583200u  // the storages' ids in the session's domain, as the SDK is told (none of the service's are this high)
 
@@ -843,14 +843,20 @@ static int is_other_title(u64 app_id) {
     return 1;
 }
 
-// Formats "/nx2-flow/<16-hex-app_id>/save" into a 0x301-byte path buffer without using the C library (game-thread safe).
+// Formats "<data root>/<16-hex-app_id>/save" into a 0x301-byte path buffer without using the C library (game-thread safe).
+// The data root is the folder nx2_data_root() names, set when the game was opened.
 static void format_other_save_dir(u64 app_id, char *out) {
-    static const char head[] = "/" NX2_TOOL "/";
     static const char tail[] = "/save";
     static const char hex[] = "0123456789abcdef";
+#ifdef NX2_LOADER
+    const char *head = nx2_data_root();
+#else
+    static const char head[] = "/" NX2_TOOL;
+#endif
     for (u32 k = 0; k < 0x301; k++) out[k] = 0;
     u32 n = 0;
-    for (u32 k = 0; head[k]; k++) out[n++] = head[k];
+    if (head) for (u32 k = 0; head[k]; k++) out[n++] = head[k];
+    out[n++] = '/';
     for (int k = 0; k < 16; k++) out[n++] = hex[(app_id >> (60 - 4 * k)) & 15];
     for (u32 k = 0; tail[k]; k++) out[n++] = tail[k];
     out[n] = 0;

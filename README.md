@@ -38,10 +38,13 @@ card's root.
 ```
 /switch/nx2-flow/nx2-flow.nro      the menu (what the homebrew menu shows)
 /switch/nx2-flow/nx2-game.nro      the game loader
-/nx2-flow/games/                   your NUP files (another folder can be picked in the menu)
-/nx2-flow/covers/                  covers
-/nx2-flow/<title id>/              one folder for each game: saved data, logs, mods, settings
+/switch/nx2-flow/games/            your NUP files (another folder can be picked in the menu)
+/config/nx2-flow/covers/           covers
+/switch/nx2-flow/<title id>/       one folder for each game: saved data, logs, mods, settings
 ```
+
+A card that already has `/nx2-flow/` with those files is left as it is: the menu and the loader keep using that folder.
+`docs/layout.md` says what is where.
 
 Open the homebrew menu over a game (hold R while starting it), start **nx2-flow**, pick a game.
 
@@ -101,13 +104,13 @@ knows the game as that title, so:
 - **Mods** (the game's mod set) are copied, never moved, where LayeredFS reads them (`/kaihen/contents/<title>/romfs/`), and
   deleted again when everything is put back; the set's `Code/` is the game loader's and isn't taken.
 
-What a start did is in `/nx2-flow/<title id>/layered-log.txt`; what putting it back did, in `/nx2-flow/layered-restore.txt`.
+What a start did is in `/switch/nx2-flow/<title id>/layered-log.txt`; what putting it back did, in `/config/nx2-flow/layered-restore.txt`.
 `docs/layout.md` has the details.
 
 ## A FAT32 card: a game in parts
 
 A card formatted as FAT32 takes no file of 4 GB or more. Cut the NUP file in parts on the computer, with a tool you already
-have, and copy the parts to `/nx2-flow/games/`: the menu shows them as one game and the loader reads them as the one file they
+have, and copy the parts to `/switch/nx2-flow/games/`: the menu shows them as one game and the loader reads them as the one file they
 were. Nothing has to be joined again, and no special tool is needed.
 
 | With | How | What it makes |
@@ -133,18 +136,18 @@ their own inside it; folders are looked into. A game whose part is missing isn't
 all there.
 
 A file sent to the menu's own receiver (its Transfer screen) is cut the same way by the menu when the card can't take it
-whole; `split=<MB>` in `/nx2-flow/menu.cfg` makes it cut every larger file in parts of that size.
+whole; `split=<MB>` in `/config/nx2-flow/menu.cfg` makes it cut every larger file in parts of that size.
 
 ## Your own cover
 
 Any picture can be a game's cover: put it on the card, named by the game's title id.
 
 ```
-/nx2-flow/covers/<title id>.jpg         the front only
-/nx2-flow/covers/full/<title id>.jpg    the whole wrap: back, spine and front, left to right
+/config/nx2-flow/covers/<title id>.jpg         the front only
+/config/nx2-flow/covers/full/<title id>.jpg    the whole wrap: back, spine and front, left to right
 ```
 
-- The title id is 16 hex digits: the name of the game's folder in `/nx2-flow/` (it is made the first time the game is started).
+- The title id is 16 hex digits: the name of the game's folder in `/switch/nx2-flow/` (it is made the first time the game is started).
 - `.jpg`, `.jpeg` or `.png`. With both a front and a wrap, the wrap is shown.
 - The picture is fitted to the case, so its shape matters more than its size: a front is about 0.615 as wide as it is tall
   (500 × 813, say), a whole wrap about 1.3 times as wide as it is tall (1300 × 1000).

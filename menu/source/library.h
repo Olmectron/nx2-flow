@@ -15,16 +15,21 @@
 
 namespace Flow {
 
-// What is where, as paths of the card ("/nx2-flow/..."). The card itself is CardRoot():
-// "sdmc:" on the console, a folder on a PC (the previews).
+// What is where, as paths of the card. The card itself is CardRoot(): "sdmc:" on the
+// console, a folder on a PC (the previews). A new card uses /config/nx2-flow/ for the
+// menu's settings, covers and cache, and /switch/nx2-flow/ for the games and each
+// game's folder (loader/runtime/nx2_paths.h). A card that already has /nx2-flow/ with
+// our files keeps that folder: SetCardRoot() picks the layout.
 inline constexpr const char* kName = "nx2-flow";
-inline constexpr const char* kHome = "/nx2-flow";
-inline constexpr const char* kDefaultGames = "/nx2-flow/games";
-inline constexpr const char* kCovers = "/nx2-flow/covers";
-inline constexpr const char* kCache = "/nx2-flow/cache";
-inline constexpr const char* kMenuCfg = "/nx2-flow/menu.cfg";
 inline constexpr const char* kMenuNro = "/switch/nx2-flow/nx2-flow.nro";
 inline constexpr const char* kGameNro = "/switch/nx2-flow/nx2-game.nro";
+extern const char* kHome;         // "/switch/nx2-flow", or "/nx2-flow" on a card that already has it
+extern const char* kDefaultGames; // kHome "/games"
+extern const char* kConfig;       // "/config/nx2-flow", or "/nx2-flow" on such a card
+extern const char* kCovers;       // kConfig "/covers"
+extern const char* kCache;        // kConfig "/cache"
+extern const char* kMenuCfg;      // kConfig "/menu.cfg"
+extern const char* kTransferLog;  // kConfig "/transfer.log"
 
 const std::string& CardRoot();
 void SetCardRoot(std::string root);

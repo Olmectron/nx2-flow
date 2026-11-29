@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "nx2.h"
+#include "nx2_paths.h"
 #include "preselected.h"
 
 // Capture a valid host AccountUid before handing off to the game so svc.c can synthesize
@@ -206,10 +207,11 @@ int main(int argc, char **argv) {
     const char *menu = NULL;
     for (int k = 2; k < argc; k++)
         if (!strncmp(argv[k], "menu=", 5)) menu = argv[k] + 5;
-    // (started with no file named, as from the homebrew menu itself: the one sdmc:/nx2-flow/next.txt names, if that is there)
+    // (started with no file named, as from the homebrew menu itself: the one next.txt names, in
+    // /nx2-flow/ or /config/nx2-flow/, if that is there)
     static char named[512];
     if (argc < 2) {
-        FILE *next = fopen("sdmc:/nx2-flow/next.txt", "r");
+        FILE *next = nx2_flow_open_next("sdmc:", "r");
         if (next) {
             if (fgets(named, sizeof named, next)) {
                 size_t n = strlen(named);

@@ -9,19 +9,27 @@ Two homebrew programs for a Switch 2, both in one folder of the card so that the
 
 ## On the card
 
+A new card has no folder of ours at the root. The two programs already live in `/switch/nx2-flow/`. The menu's settings,
+covers, cache and logs go in `/config/nx2-flow/`; the default games folder and each game's folder go in
+`/switch/nx2-flow/`. A card that already has `/nx2-flow/` with those files is left as it is: both programs keep using
+that folder, so nothing of the user's is left behind.
+
 ```
-/nx2-flow/menu.cfg                 the menu's settings, lines of key=value
-/nx2-flow/games/                   the games (the default; menu.cfg's "games" names another folder): NUP files, NSP files,
+/config/nx2-flow/menu.cfg          the menu's settings, lines of key=value
+/switch/nx2-flow/games/            the games (the default; menu.cfg's "games" names another folder): NUP files, NSP files,
                                    and game folders (below)
-/nx2-flow/.layered                 while a game is in a title's place through LayeredFS: what was moved, to put it back
-/nx2-flow/layered-restore.txt      what putting it back did, the last time
+/config/nx2-flow/.layered          while a game is in a title's place through LayeredFS: what was moved, to put it back
+/nx2-flow/.layered                 a copy of that file, only while a game is in a title's place, so nx2-layered still
+                                   sees it (the folder is removed again when everything is put back, if it holds nothing
+                                   else)
+/config/nx2-flow/layered-restore.txt  what putting it back did, the last time
 /switch/prod.keys                  the console's keys, to unpack an NSP file (Lockpick_RCM writes them there). Read on the
                                    console only
-/nx2-flow/covers/<ID>.jpg|png      a game's front cover;  covers/full/<ID>.jpg|png  the whole wrap
-/nx2-flow/covers/ids.txt           lines of <title id>=<GameTDB code>: which code a game's cover is filed under
-/nx2-flow/cache/                   the menu's own: what it read of each NUP file (library.txt) and the games' icons
-/nx2-flow/transfer.log             the menu's own: the figures of every large file received from a computer
-/nx2-flow/<title id>/              one game's folder, named by its title id (16 hex digits, lower case):
+/config/nx2-flow/covers/<ID>.jpg|png  a game's front cover;  covers/full/<ID>.jpg|png  the whole wrap
+/config/nx2-flow/covers/ids.txt    lines of <title id>=<GameTDB code>: which code a game's cover is filed under
+/config/nx2-flow/cache/            the menu's own: what it read of each NUP file (library.txt) and the games' icons
+/config/nx2-flow/transfer.log      the menu's own: the figures of every large file received from a computer
+/switch/nx2-flow/<title id>/       one game's folder, named by its title id (16 hex digits, lower case):
     save/                            its saved data: the slot named "default"
     saves/<slot>/                    its saved data, other slots: one folder each, named by the user
     lfs-save/<user>/                 its saved data when it runs through LayeredFS, one folder for each user of the console
@@ -106,7 +114,7 @@ its slot and the title's own put back.
 
 | key | meaning |
 |---|---|
-| `games` | the folder the games are in (`/nx2-flow/games` when absent) |
+| `games` | the folder the games are in (`/switch/nx2-flow/games` when absent, or `/nx2-flow/games` on a card that already has `/nx2-flow/`) |
 | `start` | `loader`: games start with the game loader; anything else: through kaiHEN's LayeredFS when it has it |
 | `style` | how the games stand on the shelf, by name (`Showroom` when absent) |
 | `covers` | `hidden`: every game shows its own icon; anything else: covers are shown |
@@ -150,7 +158,7 @@ The menu asks the homebrew loader to start `nx2-game.nro` next (`envSetNextLoad`
 
 ```
 argv[0]   sdmc:/switch/nx2-flow/nx2-game.nro
-argv[1]   the NUP file, as a path of the card: sdmc:/nx2-flow/games/Some Game.nup
+argv[1]   the NUP file, as a path of the card: sdmc:/switch/nx2-flow/games/Some Game.nup
 argv[2..] menu=sdmc:/switch/nx2-flow/nx2-flow.nro      (optional: what to start again when the game is closed)
           room=<MB>                                    (optional: game.cfg's "room", which the loader must know before it can read files)
 ```
@@ -176,7 +184,7 @@ Game.part1.nup  Game.001.nup         the number before the ending
   least two (a folder of nameless parts may hold one). A name that looks like a part and has no such company is a file of its
   own if it ends `.nup`, and nothing otherwise.
 - The parts are the whole file's bytes in order; they may be of any sizes.
-- `argv[1]` for a game in parts is its first part (`sdmc:/nx2-flow/games/Game.nup.001`) or, for nameless parts, the folder.
+- `argv[1]` for a game in parts is its first part (`sdmc:/switch/nx2-flow/games/Game.nup.001`) or, for nameless parts, the folder.
   The loader finds the rest beside it.
 - The menu looks into the folders of the games folder: a folder that holds one game's parts and no other game's file is that
   game; any other folder's files are listed as the games they are.
@@ -193,5 +201,5 @@ Nothing is different on the wire. What is different is how a file is received (`
 blocks of one size (`transfer_block_kb`), a second thread writes each to the card with a single write, into a file given its whole
 size first, and at most `transfer_queue` blocks wait between the two: when the card falls behind, the menu stops reading the
 socket, whose buffer is small (`transfer_rcvbuf_kb`), so the sender is held back by the connection itself. `transfer_kbps` caps the
-pace from the first byte. Every file of 8 MB or more leaves three lines in `/nx2-flow/transfer.log`: seconds, MB a second, the
+pace from the first byte. Every file of 8 MB or more leaves three lines in `/config/nx2-flow/transfer.log`: seconds, MB a second, the
 longest time with nothing written, how full the queue got, how long the writes took, and where the time went.
