@@ -2,22 +2,26 @@
 
 // A game started in place of a title installed on the console, through kaiHEN's LayeredFS (lfs_run.h). The steps and their
 // care are nx2-layered's (its layered/launcher.c, MIT), with the game's folders given when it starts:
-//   1. what an earlier start moved is put back (nx2-flow's state, sdmc:/nx2-flow/.layered, and nx2-layered's, sdmc:/nx2/.layered);
+//   1. what an earlier start moved is put back (nx2-flow's state, in /config/nx2-flow/ or /nx2-flow/, and nx2-layered's, sdmc:/nx2/.layered);
 //   2. the title to run in place of, the "donor", is picked as the game's settings say;
 //   3. the game's code and files, and its mods, are moved into sdmc:/kaihen/contents/<donor's folder>/ (renamed on the card,
 //      nothing copied), setting aside a folder of mods the donor had there;
 //   4. the donor's saves are copied to the card the first time (sdmc:/nx2/.donor-saves/, shared with nx2-layered), and the
 //      game's own saves from the card put in their place;
 //   5. the system is asked to start the donor: kaiHEN serves the game's code and files in its place.
-// What it did is in <nx2-flow's folder of the game>/layered-log.txt; what putting back did, in sdmc:/nx2-flow/layered-restore.txt.
+// What it did is in <nx2-flow's folder of the game>/layered-log.txt; what putting back did, in layered-restore.txt of the menu's config folder.
 #include "lfs_core.h"
 #include "lfs_donor.h"
 #include "lfs_run.h"
+#include "nx2_paths.h"
 
 #include <strings.h>
 
 #ifndef FLOW_STATE  // (lfs_core.h has it: nx2-layered refuses to start while it is there)
 #define FLOW_STATE "sdmc:/nx2-flow/.layered"
+#endif
+#ifndef FLOW_STATE_CONFIG
+#define FLOW_STATE_CONFIG "sdmc:" NX2_FLOW_CONFIG "/.layered"
 #endif
 #define SAVES_ROOT ROOT                                    // (.donor-saves/: nx2-layered's, so a donor's are copied once for both)
 #define PATCHES "sdmc:/kaihen/exefs_patches/nx2-flow"      // (a game's exefs_patches/ while it runs: kaiHEN reads them there)
@@ -103,18 +107,65 @@ typedef struct {
     int kept, saves, romfs_dir;
 } FlowState;
 
-static int state_write(const FlowState *s) {
-    FILE *f = fopen(FLOW_STATE, "w");
-    if (!f) return -1;
+// The state file's first place, and a copy at the old path so nx2-layered (which looks for
+// FLOW_STATE) still sees that a game is in a title's place. An existing /nx2-flow/ with our
+// files keeps the state there only, as before.
+static const char *flow_state_primary(char *buf, size_t n) {
+    const char *root = nx2_flow_legacy_used("sdmc:") ? NX2_FLOW_LEGACY : NX2_FLOW_CONFIG;
+    snprintf(buf, n, "sdmc:%s/.layered", root);
+    return buf;
+}
+static void flow_state_dirs(void) {
+    if (nx2_flow_legacy_used("sdmc:")) {
+        mkdir("sdmc:" NX2_FLOW_LEGACY, 0777);
+        return;
+    }
+    mkdir("sdmc:/config", 0777);
+    mkdir("sdmc:" NX2_FLOW_CONFIG, 0777);
+}
+static const char *flow_restore_path(char *buf, size_t n) {
+    const char *root = nx2_flow_legacy_used("sdmc:") ? NX2_FLOW_LEGACY : NX2_FLOW_CONFIG;
+    snprintf(buf, n, "sdmc:%s/layered-restore.txt", root);
+    return buf;
+}
+static void flow_state_remove(void) {
+    char primary[96];
+    flow_state_primary(primary, sizeof primary);
+    remove(primary);
+    remove(FLOW_STATE);
+    remove(FLOW_STATE_CONFIG);
+    if (!nx2_flow_legacy_used("sdmc:")) rmdir("sdmc:" NX2_FLOW_LEGACY);
+}
+static int state_put(FILE *f, const FlowState *s) {
     fprintf(f, "nx2-flow layered 1\nhome\t%s\nfolder\t%016llx\nkept\t%d\ndonor\t%016llx\nsaves\t%d\nslot\t%s\nmods\t%s\npatches\t%s\nromfs_dir\t%d\n",
             s->home, (unsigned long long)s->folder, s->kept, (unsigned long long)s->donor, s->saves, s->slot, s->mods, s->patches,
             s->romfs_dir);
     return fclose(f) ? -1 : 0;
 }
+static int state_write(const FlowState *s) {
+    char primary[96];
+    flow_state_dirs();
+    flow_state_primary(primary, sizeof primary);
+    FILE *f = fopen(primary, "w");
+    if (!f) return -1;
+    if (state_put(f, s)) return -1;
+    if (strcmp(primary, FLOW_STATE)) {
+        mkdir("sdmc:" NX2_FLOW_LEGACY, 0777);
+        f = fopen(FLOW_STATE, "w");
+        if (!f) return -1;
+        if (state_put(f, s)) return -1;
+    }
+    return 0;
+}
 static int state_read(FlowState *s) {
     memset(s, 0, sizeof *s);
-    FILE *f = fopen(FLOW_STATE, "r");
+    char primary[96];
+    flow_state_primary(primary, sizeof primary);
+    FILE *f = fopen(primary, "r");
+    if (!f) f = fopen(FLOW_STATE, "r");
+    if (!f) f = fopen(FLOW_STATE_CONFIG, "r");
     if (!f) return 0;
+    char line[400];
     char line[400];
     int got = 0;
     while (fgets(line, sizeof line, f)) {
@@ -186,7 +237,7 @@ static int flow_put_back(void) {
     const int got = state_read(&s);
     if (got == 0) return 0;
     if (got < 0) {
-        say("the state file " FLOW_STATE " can't be read: left as it is\n");
+        say("the state file can't be read: left as it is\n");
         return -1;
     }
     char at[256], from[300], to[300];
@@ -209,24 +260,26 @@ static int flow_put_back(void) {
     }
     say("%s: its code and files %s from the place of %016llx\n", s.home, bad ? "NOT all moved back" : "moved back", (unsigned long long)s.folder);
     if (s.saves && swap_out_dir(s.donor, s.slot, SAVES_ROOT) < 0) bad = 1;
-    if (!bad) remove(FLOW_STATE);
+    if (!bad) flow_state_remove();
     return bad ? -1 : 0;
 }
 
-int lfs_in_place(void) { return exists(FLOW_STATE) || state_left(); }
+int lfs_in_place(void) { return exists(FLOW_STATE) || exists(FLOW_STATE_CONFIG) || state_left(); }
 
 int lfs_put_back(char *msg, size_t size) {
     msg[0] = 0;
     if (!lfs_in_place()) return 0;
-    mkdir("sdmc:/nx2-flow", 0777);
-    log_file = fopen("sdmc:/nx2-flow/layered-restore.txt", "w");
+    char restore[96];
+    flow_state_dirs();
+    flow_restore_path(restore, sizeof restore);
+    log_file = fopen(restore, "w");
     say("putting back what an earlier start moved\n");
     const int a = flow_put_back();
     const int b = put_back();  // (nx2-layered's own: a game it left in a title's place)
     if (log_file) fclose(log_file), log_file = NULL;
     if (a < 0 || b < 0) {
         snprintf(msg, size, "What an earlier start moved couldn't all be put back, so no game is started through LayeredFS now. "
-                 "sdmc:/nx2-flow/layered-restore.txt says what is left.");
+                 "%s says what is left.", restore);
         return -1;
     }
     return 0;

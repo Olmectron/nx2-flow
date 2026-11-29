@@ -8,9 +8,9 @@ out. It is under the **GNU General Public License, version 2 or later**, as toro
 
 ## What it does
 
-- **Lists the games**: every `*.nup` in the games folder (`/nx2-flow/games`, or the folder chosen in Settings) and in the
+- **Lists the games**: every `*.nup` in the games folder (`/switch/nx2-flow/games`, or the folder chosen in Settings) and in the
   folders inside it, three levels down. Of each file it reads only the superblock, the packages and their facts (title id,
-  title, publisher, version, icon): a few kilobytes, whatever the file's size. What it read is kept in `/nx2-flow/cache/`, by
+  title, publisher, version, icon): a few kilobytes, whatever the file's size. What it read is kept in `/config/nx2-flow/cache/`, by
   the file's name, size and time, so a library opens without reading the files again.
 - **A NUP file cut in parts** (a FAT32 card takes no file of 4 GB or more) is one game on the shelf: `Game.nup.001`,
   `Game.nup.002`, ...; `Game.nup.aa`, `.ab`; a folder of `00`, `01`, ...; and the other ways `../loader/runtime/nupparts.h`
@@ -18,7 +18,7 @@ out. It is under the **GNU General Public License, version 2 or later**, as toro
   they were, the size shown is of them all, and the loader is given the first part (or the folder, when the parts have no name
   of their own). Files that only look like parts (`x.001`, `x.002`; a folder of `0`, `1`) and aren't called `.nup` are listed
   only when they are a NUP file.
-- **Shows them as cases on a shelf**, in nine ways (`L` / `R`): a game's cover from `/nx2-flow/covers` when there is one, and
+- **Shows them as cases on a shelf**, in nine ways (`L` / `R`): a game's cover from `/config/nx2-flow/covers` when there is one, and
   otherwise a case made of the icon the NUP file has and the game's name.
 - **A game's options** (`Y`):
   - the detailed log on or off (the empty file `debug` in the game's folder);
@@ -108,7 +108,7 @@ How a file is received (`source/transfer.cpp`):
 - the file is given its whole size before the first byte is written (`<name>.ttpart`, renamed at the end);
 - the pace can be capped, from the first byte, for a card that takes long over a write now and then.
 
-The four numbers are keys of `/nx2-flow/menu.cfg`, always written there so that they are found:
+The four numbers are keys of `/config/nx2-flow/menu.cfg`, always written there so that they are found:
 
 | key | meaning | default |
 |---|---|---|
@@ -123,7 +123,7 @@ have arrived), which the menu lists as one game. A card that takes the whole fil
 parts on such a card, `menu.cfg` takes a key the menu never writes: `split=<MB>` has every file larger than that many MB
 written in parts of that size (at most 64 parts: a file that would need more is written whole).
 
-Every file of 8 MB or more leaves its figures in `/nx2-flow/transfer.log`: seconds, MB a second, **the longest time with nothing
+Every file of 8 MB or more leaves its figures in `/config/nx2-flow/transfer.log`: seconds, MB a second, **the longest time with nothing
 written** and when it was, **how full the queue got**, how many writes took 100 ms, 500 ms, 2 s or more, the slowest write, and
 where the time went (writing, waiting for the network, held back by the queue, held back by the cap). A queue that fills and a
 long slowest write say the card is the limit: a cap just under the card's steady pace then gives an even transfer. A queue that
@@ -138,9 +138,9 @@ out/preview/transfer_test <card folder> <seconds> [block KB] [queue] [KB a secon
 ## Covers
 
 ```
-/nx2-flow/covers/<ID>.jpg|png         the front
-/nx2-flow/covers/full/<ID>.jpg|png    the whole wrap: back, spine and front (the shelf can turn it)
-/nx2-flow/covers/ids.txt              <title id>=<GameTDB code>, one line a game
+/config/nx2-flow/covers/<ID>.jpg|png         the front
+/config/nx2-flow/covers/full/<ID>.jpg|png    the whole wrap: back, spine and front (the shelf can turn it)
+/config/nx2-flow/covers/ids.txt              <title id>=<GameTDB code>, one line a game
 ```
 
 `<ID>` is the game's title id (16 hex digits) or the code GameTDB files it under.

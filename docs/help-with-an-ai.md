@@ -15,6 +15,9 @@ is not in a release yet: it may change, or not come at all.
 > **nx2-flow 0.3.0** starts games through kaiHEN's LayeredFS by default (kaiHEN 20261128.1 or later), and reads NSP files,
 > game card dumps and game folders (a game's `exefs/` and `romfs.bin` or `romfs/`, as KaiDump's Extracted form has them) besides
 > NUP files. The README's "Through LayeredFS" section says how; the rest of this page is still about the game loader.
+>
+> On a new card the games folder is `/switch/nx2-flow/games/`, and a game's log is in `/switch/nx2-flow/<title id>/`. A card
+> that already has `/nx2-flow/` with the menu's files keeps that folder; `docs/layout.md` says what is where.
 
 > [!IMPORTANT]
 > **Only games you own, dumped by you, from your own console.** No game, key, firmware or console file is part of nx2-flow,
@@ -320,7 +323,7 @@ HOW TO GUIDE
   Switch program with KaiDump 1.0.8, which nx2-flow 0.2.6 is not made to run. Its log is sdmc:/switch/KaiDump/KaiDump.log.
 
 HOW TO READ THE FILES
-Files are in /nx2-flow/<title id>/ : log.txt (last run), log.prev.txt (the run before), crash.txt (a run that ended badly).
+Files are in /switch/nx2-flow/<title id>/ (or /nx2-flow/<title id>/ on a card that already has that folder): log.txt (last run), log.prev.txt (the run before), crash.txt (a run that ended badly).
 Ask for crash.txt first if there is one and it is of the run in question: its line "ended:" says what ended the run, and
 the whole log follows. "written:" is when the file was made, not always when the game ended: when a run ends with no word
 to the program, crash.txt is written at the next start of that game, if the console recorded a fault or if its records
@@ -376,8 +379,8 @@ Before they post: no game file, key or console file, no link to one, nothing per
 THE PULL REQUEST (for a person who writes code)
 - One branch from main, one purpose. Commit messages as the repository writes them: "loader: ...", "menu: ...".
 - Build in ounce-devkit's Docker image: in loader/, "python3 tools/build_loader.py"; in menu/, "make".
-- Run the computer tests in menu/: "make nacptest copytest diagtest healthtest", then run out/preview/nacp_test,
-  out/preview/copy_test, out/preview/diagnostics_test and out/preview/health_test; and "sh tools/test_parts.sh" for games
+- Run the computer tests in menu/: "make nacptest copytest diagtest healthtest pathtest", then run out/preview/nacp_test,
+  out/preview/copy_test, out/preview/diagnostics_test, out/preview/health_test and out/preview/paths_test; and "sh tools/test_parts.sh" for games
   in parts and the file receiver. Add a test for what the change does.
 - The description says: what it fixes or adds, what it was tried with (game by title id, host, docked or handheld), the lines
   of log.txt or crash.txt before and after, what it does to a game that doesn't need it, and what was tried on a console

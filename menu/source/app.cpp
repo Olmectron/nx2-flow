@@ -212,6 +212,7 @@ void App::Start() {
     ApplyTheme(light);
     g_shelf_cases = cases;
     Covers::EnsureFolders();
+    MakeFolders(kConfig);
     if (games_folder == kDefaultGames) {
         MakeFolders(kDefaultGames); // (so that there is somewhere to put the first game)
     }
@@ -2652,8 +2653,9 @@ void App::DrawTransfer(Canvas& c) {
         font.Draw(c, x + 28, ly, font.Truncate(line, 15, w - 56), 15, kColText);
         ly += 25;
     }
-    font.Draw(c, x + 28, y + h - 20, "Every large file's figures are kept in /nx2-flow/transfer.log; the receiver's numbers are in /nx2-flow/menu.cfg.", 15,
-              kColTextDim);
+    const std::string figures = std::string{"Every large file's figures are kept in "} + kTransferLog +
+                                "; the receiver's numbers are in " + kMenuCfg + ".";
+    font.Draw(c, x + 28, y + h - 20, figures, 15, kColTextDim);
     DrawHints(c, {{"B", "Back"}});
 }
 

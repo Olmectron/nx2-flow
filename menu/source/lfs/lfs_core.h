@@ -108,7 +108,8 @@ static int state_left(void) { return exists(STATE) || exists(OLD_STATE); }
 // title's saves are the game's, swapped in by nx2-flow. Nothing here moves or copies anything then (a copy of them would be taken
 // as the title's own); nx2-flow puts its state back when it starts.
 #define FLOW_STATE "sdmc:/nx2-flow/.layered"
-static int flow_busy(void) { return exists(FLOW_STATE); }
+#define FLOW_STATE_CONFIG "sdmc:/config/nx2-flow/.layered"
+static int flow_busy(void) { return exists(FLOW_STATE) || exists(FLOW_STATE_CONFIG); }
 
 static NsApplicationControlData *ctl;
 static const size_t ctl_size = 0x4000 + (4u << 20);  // (a Switch 2 title's is larger than a Switch's: runtime/control.c)

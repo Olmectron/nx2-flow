@@ -44,7 +44,6 @@ using u64 = std::uint64_t;
 using Clock = std::chrono::steady_clock;
 
 constexpr u32 kMagic = 0x31585454; // "TTX1"
-constexpr const char* kLogFile = "/nx2-flow/transfer.log";
 
 enum Op : u8 { OpPing = 0, OpList = 1, OpPut = 2, OpGet = 3, OpDelete = 4, OpHash = 5, OpMkdir = 6 };
 
@@ -114,7 +113,8 @@ std::vector<std::string> g_lines;
 void AddLine(const char* text, bool to_file, bool to_screen) {
     std::lock_guard lock{g_state_mutex};
     if (to_file) {
-        if (std::FILE* file = std::fopen(Flow::OnCard(kLogFile).c_str(), "a")) {
+        Flow::MakeFolders(Flow::kConfig);
+        if (std::FILE* file = std::fopen(Flow::OnCard(Flow::kTransferLog).c_str(), "a")) {
             std::fprintf(file, "%s\n", text);
             std::fclose(file);
         }

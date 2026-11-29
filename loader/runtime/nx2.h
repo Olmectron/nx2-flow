@@ -27,7 +27,8 @@ typedef int32_t s32;
 #endif
 #ifdef NX2_LOADER
 // The game loader of nx2-flow: one program for every game, which reads a game from its NUP file as it starts (game.c). What a
-// port is built with is found then: the game's folder (sdmc:/nx2-flow/<title id>/), its modules, what it is told of memory.
+// port is built with is found then: the game's folder (sdmc:/switch/nx2-flow/<title id>/, or sdmc:/nx2-flow/<title id>/
+// when that folder is already there), its modules, what it is told of memory.
 #undef NX2_TOOL
 #define NX2_TOOL "nx2-flow"
 #define NX2_NAME nx2_game_id
@@ -37,8 +38,9 @@ int nx2_nup_meta_display_version(const u8 *block, u32 block_size, char out[16]);
 extern u64 nx2_game_title_id;          // the title id, as a 64-bit integer
 extern char nx2_game_update_label[16];  // "update 2": the newest package's number, as nx2-relink's tools name a version (hook.c)
 extern char nx2_mods_code[];           // "sdmc:<the mod set>/Code", its code (hook.c); empty: mods=off or hooks=off in game.cfg
-const char *nx2_home(void);            // "/nx2-flow/<title id>", as the file system service is given it
-const char *nx2_file(const char *name);  // "sdmc:/nx2-flow/<title id>/<name>": good until eight more have been asked for
+const char *nx2_home(void);            // the game's folder as a path of the card, as the file system service is given it
+const char *nx2_data_root(void);       // the folder that holds the games' folders ("/switch/nx2-flow" or "/nx2-flow")
+const char *nx2_file(const char *name);  // "sdmc:<the game's folder>/<name>": good until eight more have been asked for
 #define NX2_F(name) nx2_file(name)
 extern u32 nx2_game_mb, nx2_game_room_mb, nx2_game_apart_mb, nx2_game_fixed_mb, nx2_game_auto_heaps, nx2_game_remote_mb, nx2_game_sysres_kb;
 extern s64 nx2_game_save_data_size, nx2_game_save_journal_size;
