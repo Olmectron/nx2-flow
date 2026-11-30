@@ -58,7 +58,7 @@ $(OUT)/zstd/%.o: $(ZSTD)/%.c
 HOSTCXX  ?= g++
 PYTHON   ?= python
 
-.PHONY: all clean preview nettest partstest nacptest copytest diagtest healthtest font
+.PHONY: all clean preview nettest partstest nacptest copytest diagtest healthtest uitest font
 all: $(OUT)/$(TARGET).nro
 
 $(OUT):
@@ -117,6 +117,11 @@ diagtest:
 healthtest:
 	mkdir -p $(OUT)/preview
 	$(HOSTCXX) -std=gnu++20 -O2 -Wall -Wextra -Isource preview/health_test.cpp source/nup_health.cpp -o $(OUT)/preview/health_test$(EXE)
+
+# Host pixel checks for rounded UI and filtered covers.
+uitest:
+	mkdir -p $(OUT)/preview
+	$(HOSTCXX) -std=gnu++20 -O2 -Wall -Wextra -Isource preview/ui_render_test.cpp -o $(OUT)/preview/ui_render_test$(EXE)
 
 font:
 	$(PYTHON) tools/bake_font.py

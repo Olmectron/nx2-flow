@@ -146,9 +146,7 @@ inline bool g_shelf_cases = true;
 /// `shade` moves the picture towards `shade_to` (0 = as is, 1 = that colour). With `mirror`
 /// the picture is drawn upside down under the quad and fades out downwards, as a reflection
 /// in the floor; `mirror_gap` is how far above the floor the picture hangs. `smooth` filters
-/// the picture; without it the nearest pixel is taken, which is several times cheaper and is
-/// what the covers at the sides and the reflections get - a shelf redraws every frame, in
-/// software.
+/// the picture; reflections use the cheaper nearest-pixel sampling.
 inline void BlitQuad(Canvas& c, const Image& img, const Quad& q, float u0, float u1, float shade,
                      u32 shade_to, bool mirror, bool smooth, float mirror_gap = 0.0f) {
     if (img.Empty() || q.x1 <= q.x0 || (mirror && !g_shelf_reflections)) {
