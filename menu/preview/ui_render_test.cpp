@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstdio>
+#include <limits>
 
 #include "ui_views.h"
 
@@ -60,12 +61,57 @@ void TestCoverEdge() {
     Check(Pixel(canvas, 7, 2) == Black, "pixels outside the cover remain untouched");
 }
 
+void TestClippedDrawing() {
+    Ui::Canvas canvas;
+    canvas.Resize(32, 32);
+    canvas.Clear(Black);
+    const Ui::Image cover{1, 1, {White}};
+    canvas.FillRoundRect(std::numeric_limits<int>::max() - 2, 4, 8, 8, 4, White);
+    Ui::BlitQuad(canvas, cover, {3.0e9f, 3.1e9f, 4, 8, 4, 8}, 0, 1, 0, Black, false, true);
+    Ui::BlitQuad(canvas, cover, {2, 14, 3.0e9f, 8, 3.0e9f, 8}, 0, 1, 0, Black, false, true);
+    Check(std::all_of(canvas.Data(), canvas.Data() + 32 * 32,
+                      [](Ui::u32 pixel) { return pixel == Black; }),
+          "fully clipped shapes leave the canvas untouched");
+
+    canvas.FillRoundRect(-3, 3, 8, 8, 3, White);
+    Check(Pixel(canvas, 0, 6) == White && Pixel(canvas, 5, 6) == Black,
+          "clipping a rounded rectangle preserves its visible interior");
+
+    canvas.Clear(Black);
+    const float far_left = static_cast<float>(std::numeric_limits<int>::min());
+    Ui::FillBoxTriangle(canvas, nullptr, White, {}, {far_left, 4, 1, 0.5f, 0.5f},
+                        {12, 4, 1, 0.5f, 0.5f}, {12, 20, 1, 0.5f, 0.5f},
+                        0, Black, false, -1, 0, 7);
+    Check(Pixel(canvas, 10, 10) == White && Pixel(canvas, 13, 10) == Black,
+          "clipping a triangle with a distant vertex retains its visible pixels");
+}
+
+void TestOpacity() {
+    Ui::Canvas canvas;
+    canvas.Resize(32, 64);
+    canvas.Clear(Black);
+    const auto translucent = Ui::MakeColor(255, 255, 255, 128);
+    canvas.FillRoundRect(3, 3, 10, 10, 4, translucent);
+    const auto half = Ui::MakeColor(128, 128, 128);
+    Check(Pixel(canvas, 4, 5) == half && Pixel(canvas, 7, 7) == half,
+          "opaque coverage applies source alpha once in the corner and interior");
+
+    canvas.Clear(Black);
+    const Ui::Image cover{1, 1, {White}};
+    Ui::BlitQuad(canvas, cover, {2, 14, -33.5f, 52.5f, -33.5f, 52.5f}, 0, 1, 0,
+                 Black, true, false);
+    Check(Pixel(canvas, 10, 20) == Ui::MakeColor(54, 54, 54),
+          "interior reflection truncates opacity as on main");
+}
+
 } // namespace
 
 int main() {
     TestRoundRect();
     TestCoverSampling();
     TestCoverEdge();
+    TestClippedDrawing();
+    TestOpacity();
     std::printf("%d rendering checks, %d failed\n", checks, failures);
     return failures != 0;
 }

@@ -104,13 +104,11 @@ inline void DrawFocusRing(Canvas& c, int x, int y, int w, int h, int radius, flo
     c.RoundBorder(x - 3, y - 3, w + 6, h + 6, radius + 3, 3, ring, inner);
 }
 
-/// Bilinear sample of `img` at (u, v) in pixels (8-bit fixed-point SWAR).
-inline u32 SampleImage(const Image& img, float u, float v) {
-    u = std::clamp(u, 0.0f, static_cast<float>(img.w - 1));
+/// Bilinear sample using the horizontal texels and fraction for a column.
+inline u32 SampleImageColumn(const Image& img, int x0, int x1, u32 fx, float v) {
     v = std::clamp(v, 0.0f, static_cast<float>(img.h - 1));
-    const int x0 = static_cast<int>(u), y0 = static_cast<int>(v);
-    const int x1 = std::min(x0 + 1, img.w - 1), y1 = std::min(y0 + 1, img.h - 1);
-    const u32 fx = static_cast<u32>((u - x0) * 256.0f + 0.5f);
+    const int y0 = static_cast<int>(v);
+    const int y1 = std::min(y0 + 1, img.h - 1);
     const u32 fy = static_cast<u32>((v - y0) * 256.0f + 0.5f);
     const u32 wx0 = 256u - fx, wy0 = 256u - fy;
     const u32 w00 = (wx0 * wy0) >> 8;
@@ -128,6 +126,14 @@ inline u32 SampleImage(const Image& img, float u, float v) {
     return (rb & 0x00FF00FFu) | ((ga & 0x00FF00FFu) << 8);
 }
 
+/// Bilinear sample of `img` at (u, v) in pixels (8-bit fixed-point SWAR).
+inline u32 SampleImage(const Image& img, float u, float v) {
+    u = std::clamp(u, 0.0f, static_cast<float>(img.w - 1));
+    const int x0 = static_cast<int>(u), x1 = std::min(x0 + 1, img.w - 1);
+    const u32 fx = static_cast<u32>((u - x0) * 256.0f + 0.5f);
+    return SampleImageColumn(img, x0, x1, fx, v);
+}
+
 /// Where a picture lands on screen: a quad whose left and right edges are vertical, which is
 /// all a shelf of covers turned about a vertical axis needs.
 struct Quad {
@@ -142,68 +148,86 @@ inline bool g_shelf_floating = true;
 /// Covers stand as cases, with a side to them.
 inline bool g_shelf_cases = true;
 
+inline int ClipPixelBound(double bound, int limit) {
+    return static_cast<int>(std::clamp(bound, 0.0, static_cast<double>(limit)));
+}
+
 /// Draws the part of `img` between `u0` and `u1` (0..1 across the picture) into `q`.
 /// `shade` moves the picture towards `shade_to` (0 = as is, 1 = that colour). With `mirror`
 /// the picture is drawn upside down under the quad and fades out downwards, as a reflection
 /// in the floor; `mirror_gap` is how far above the floor the picture hangs. `smooth` filters
 /// the picture; reflections use the cheaper nearest-pixel sampling.
-inline void BlitQuad(Canvas& c, const Image& img, const Quad& q, float u0, float u1, float shade,
-                     u32 shade_to, bool mirror, bool smooth, float mirror_gap = 0.0f) {
-    if (img.Empty() || q.x1 <= q.x0 || (mirror && !g_shelf_reflections)) {
+template<bool Mirror, bool Smooth>
+inline void BlitQuadPixels(Canvas& c, const Image& img, const Quad& q, float u0, float u1,
+                           float shade, u32 shade_to, float mirror_gap) {
+    const float span = q.x1 - q.x0;
+    if (img.Empty() || !(span > 0.0f) || !std::isfinite(span)) {
         return;
     }
-    const int xa = std::max(0, static_cast<int>(std::floor(q.x0)));
-    const int xb = std::min(c.Width(), static_cast<int>(std::ceil(q.x1)));
+    const int xa = ClipPixelBound(std::floor(q.x0), c.Width());
+    const int xb = ClipPixelBound(std::ceil(q.x1), c.Width());
+    const int x_full_begin = ClipPixelBound(std::ceil(q.x0), c.Width());
+    const int x_full_end = ClipPixelBound(std::floor(q.x1), c.Width());
     const u32 keep = static_cast<u32>((1.0f - std::clamp(shade, 0.0f, 1.0f)) * 256.0f);
     const u32 lose = 256 - keep;
     const u32 tr = shade_to & 0xFF, tg = (shade_to >> 8) & 0xFF, tb = (shade_to >> 16) & 0xFF;
     u32* const pixels = c.Data();
     const int stride = c.Width();
     for (int x = xa; x < xb; ++x) {
-        const float cov_x =
-            std::clamp(std::min(x + 1.0f, q.x1) - std::max(static_cast<float>(x), q.x0), 0.0f, 1.0f);
-        if (cov_x <= 0.0f) {
-            continue;
-        }
-        const float t = std::clamp((x + 0.5f - q.x0) / (q.x1 - q.x0), 0.0f, 1.0f);
+        const float cov_x = x >= x_full_begin && x < x_full_end ? 1.0f :
+            std::min(x + 1.0f, q.x1) - std::max(static_cast<float>(x), q.x0);
+        const float t = std::clamp((x + 0.5f - q.x0) / span, 0.0f, 1.0f);
         const float top = q.top0 + (q.top1 - q.top0) * t;
         const float h = q.h0 + (q.h1 - q.h0) * t;
         if (h < 1.0f) {
             continue;
         }
-        const float u = (u0 + (u1 - u0) * t) * (img.w - 1);
-        const int ui = std::clamp(static_cast<int>(u + 0.5f), 0, img.w - 1);
+        const float u = std::clamp((u0 + (u1 - u0) * t) * (img.w - 1),
+                                   0.0f, static_cast<float>(img.w - 1));
+        const int x0 = static_cast<int>(u), x1 = std::min(x0 + 1, img.w - 1);
+        const int ui = std::min(static_cast<int>(u + 0.5f), img.w - 1);
+        const u32 fx = static_cast<u32>((u - x0) * 256.0f + 0.5f);
         // The reflection hangs as far below the floor as the picture does above it.
         const float floor = top + h + mirror_gap;
-        const float y_begin = mirror ? floor + mirror_gap : top;
-        const float y_end = mirror ? y_begin + h * 0.42f : top + h;
-        const int ya = std::max(0, static_cast<int>(std::floor(y_begin)));
-        const int yb = std::min(c.Height(), static_cast<int>(std::ceil(y_end)));
+        const float y_begin = Mirror ? floor + mirror_gap : top;
+        const float y_end = Mirror ? y_begin + h * 0.42f : top + h;
+        if (!(y_begin < y_end) || !std::isfinite(y_begin) || !std::isfinite(y_end)) {
+            continue;
+        }
+        const int ya = ClipPixelBound(std::floor(y_begin), c.Height());
+        const int yb = ClipPixelBound(std::ceil(y_end), c.Height());
+        if (ya >= yb) {
+            continue;
+        }
+        const int full_begin = ClipPixelBound(std::ceil(y_begin), c.Height());
+        const int full_end = ClipPixelBound(std::floor(y_end), c.Height());
+        const u32 full_coverage = static_cast<u32>(256.0f * cov_x + 0.5f);
         const float v_step = (img.h - 1) / h;
         for (int y = ya; y < yb; ++y) {
-            const float cov_y =
-                std::clamp(std::min(y + 1.0f, y_end) - std::max(static_cast<float>(y), y_begin), 0.0f, 1.0f);
-            const float cov = cov_x * cov_y;
-            if (cov <= 0.0f) {
-                continue;
+            u32 coverage = full_coverage;
+            if (y < full_begin || y >= full_end) {
+                const float cov_y = std::min(y + 1.0f, y_end) - std::max(static_cast<float>(y), y_begin);
+                coverage = static_cast<u32>(256.0f * cov_x * cov_y + 0.5f);
             }
             float v;
-            u32 fade;
-            if (mirror) {
+            u32 fade = coverage;
+            if constexpr (Mirror) {
                 v = (img.h - 1) - (y + 0.5f - y_begin) * v_step; // Bottom row first.
                 const float f = std::clamp(1.0f - (y + 0.5f - y_begin) / (y_end - y_begin), 0.0f, 1.0f);
-                fade = static_cast<u32>(64.0f * f * f * cov + 0.5f);
+                fade = static_cast<u32>(64.0f * f * f * (coverage / 256.0f));
             } else {
                 v = (y + 0.5f - top) * v_step;
-                fade = static_cast<u32>(256.0f * cov + 0.5f);
             }
             if (fade == 0) {
                 continue;
             }
-            v = std::clamp(v, 0.0f, static_cast<float>(img.h - 1));
-            const u32 color =
-                smooth ? SampleImage(img, u, v)
-                       : img.px[static_cast<std::size_t>(static_cast<int>(v + 0.5f)) * img.w + ui];
+            u32 color;
+            if constexpr (Smooth) {
+                color = SampleImageColumn(img, x0, x1, fx, v);
+            } else {
+                const int vi = static_cast<int>(std::clamp(v, 0.0f, static_cast<float>(img.h - 1)) + 0.5f);
+                color = img.px[static_cast<std::size_t>(vi) * img.w + ui];
+            }
             // A see-through pixel (round icons have them) leaves what is behind it alone.
             const u32 alpha = color >> 24;
             if (alpha < 32) {
@@ -224,6 +248,19 @@ inline void BlitQuad(Canvas& c, const Image& img, const Quad& q, float u0, float
             }
             dst = 0xFF000000u | (b << 16) | (g << 8) | r;
         }
+    }
+}
+
+inline void BlitQuad(Canvas& c, const Image& img, const Quad& q, float u0, float u1, float shade,
+                     u32 shade_to, bool mirror, bool smooth, float mirror_gap = 0.0f) {
+    if (mirror) {
+        if (!g_shelf_reflections) return;
+        if (smooth) BlitQuadPixels<true, true>(c, img, q, u0, u1, shade, shade_to, mirror_gap);
+        else BlitQuadPixels<true, false>(c, img, q, u0, u1, shade, shade_to, mirror_gap);
+    } else if (smooth) {
+        BlitQuadPixels<false, true>(c, img, q, u0, u1, shade, shade_to, mirror_gap);
+    } else {
+        BlitQuadPixels<false, false>(c, img, q, u0, u1, shade, shade_to, mirror_gap);
     }
 }
 
@@ -525,8 +562,6 @@ struct BoxFace {
 /// anti-aliased corner coverage in 0..1.
 inline bool CaseDetail(const BoxFace& f, float s, float t, bool& plastic, float& dark,
                        float& corner_cov) {
-    s = std::clamp(s, 0.0f, 1.0f);
-    t = std::clamp(t, 0.0f, 1.0f);
     const float x = s * f.w, y = t * f.h;
     // Corners: gently rounded in the plane of the face, anti-aliased when projected size is known.
     const float r = std::min(0.024f, std::min(f.w, f.h) * 0.30f);
@@ -534,13 +569,18 @@ inline bool CaseDetail(const BoxFace& f, float s, float t, bool& plastic, float&
     const float cy = y < r ? r - y : y > f.h - r ? y - (f.h - r) : 0.0f;
     corner_cov = 1.0f;
     if (cx > 0.0f && cy > 0.0f) {
-        const float dist = std::sqrt(cx * cx + cy * cy);
+        const float distance_sq = cx * cx + cy * cy;
         if (f.corner_px > 0.0f) {
-            corner_cov = std::clamp((r - dist) * f.corner_px + 0.5f, 0.0f, 1.0f);
-            if (corner_cov <= 0.0f) {
+            const float half_pixel = 0.5f / f.corner_px;
+            const float outer = r + half_pixel;
+            if (distance_sq >= outer * outer) {
                 return false;
             }
-        } else if (dist > r) {
+            const float inner = std::max(0.0f, r - half_pixel);
+            if (distance_sq > inner * inner) {
+                corner_cov = (r - std::sqrt(distance_sq)) * f.corner_px + 0.5f;
+            }
+        } else if (distance_sq > r * r) {
             return false;
         }
     }
@@ -607,15 +647,15 @@ inline void FillBoxTriangle(Canvas& c, const Image* img, u32 solid, const BoxFac
                             float shade, u32 shade_to, bool smooth, float mirror_floor,
                             float mirror_span, u8 aa_edges = 0) {
     const float area = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x);
-    if (std::abs(area) < 0.5f) {
+    if (!std::isfinite(area) || std::abs(area) < 0.5f) {
         return;
     }
-    const int pad = aa_edges ? 1 : 0;
-    const int x0 = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, d.x}))) - pad);
-    const int x1 = std::min(c.Width() - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, d.x}))) + pad);
-    const int y0 = std::max(0, static_cast<int>(std::floor(std::min({a.y, b.y, d.y}))) - pad);
-    const int y1 = std::min(c.Height() - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, d.y}))) + pad);
-    if (x0 > x1 || y0 > y1) {
+    const double pad = aa_edges ? 1.0 : 0.0;
+    const int x0 = ClipPixelBound(std::floor(double{std::min({a.x, b.x, d.x})}) - pad, c.Width());
+    const int x1 = ClipPixelBound(std::ceil(double{std::max({a.x, b.x, d.x})}) + pad + 1, c.Width());
+    const int y0 = ClipPixelBound(std::floor(double{std::min({a.y, b.y, d.y})}) - pad, c.Height());
+    const int y1 = ClipPixelBound(std::ceil(double{std::max({a.y, b.y, d.y})}) + pad + 1, c.Height());
+    if (x0 >= x1 || y0 >= y1) {
         return;
     }
     const float inv_area = 1.0f / area;
@@ -623,6 +663,10 @@ inline void FillBoxTriangle(Canvas& c, const Image* img, u32 solid, const BoxFac
     const float wa_dx = (b.y - d.y) * inv_area, wa_dy = (d.x - b.x) * inv_area;
     const float wb_dx = (d.y - a.y) * inv_area, wb_dy = (a.x - d.x) * inv_area;
     const float wd_dx = -wa_dx - wb_dx, wd_dy = -wa_dy - wb_dy;
+    const float du = d.u * d.w, dv = d.v * d.w;
+    const float au = a.u * a.w - du, av = a.v * a.w - dv;
+    const float bu = b.u * b.w - du, bv = b.v * b.w - dv;
+    const float aw = a.w - d.w, bw = b.w - d.w;
     const float grad_a = (aa_edges & 1u) ? std::hypot(wa_dx, wa_dy) : 0.0f;
     const float grad_b = (aa_edges & 2u) ? std::hypot(wb_dx, wb_dy) : 0.0f;
     const float grad_d = (aa_edges & 4u) ? std::hypot(wd_dx, wd_dy) : 0.0f;
@@ -640,7 +684,7 @@ inline void FillBoxTriangle(Canvas& c, const Image* img, u32 solid, const BoxFac
     const float ih = textured ? static_cast<float>(img->h - 1) : 0.0f;
     u32* const pixels = c.Data();
     const int stride = c.Width();
-    for (int y = y0; y <= y1; ++y) {
+    for (int y = y0; y < y1; ++y) {
         const float py = y + 0.5f;
         u32 base_fade = 256;
         if (mirror_floor >= 0.0f) {
@@ -654,32 +698,29 @@ inline void FillBoxTriangle(Canvas& c, const Image* img, u32 solid, const BoxFac
         float wa = ((b.x - px0) * (d.y - py) - (b.y - py) * (d.x - px0)) * inv_area;
         float wb = ((d.x - px0) * (a.y - py) - (d.y - py) * (a.x - px0)) * inv_area;
         u32* row = pixels + static_cast<std::size_t>(y) * stride;
-        for (int x = x0; x <= x1; ++x, wa += wa_dx, wb += wb_dx) {
+        for (int x = x0; x < x1; ++x, wa += wa_dx, wb += wb_dx) {
             const float wd = 1.0f - wa - wb;
             if (wa < -tol_a || wb < -tol_b || wd < -tol_d) {
                 continue;
             }
             float edge_cov = 1.0f;
-            if (inv_grad_a > 0.0f && wa < tol_a) {
-                edge_cov = std::min(edge_cov, std::clamp(wa * inv_grad_a + 0.5f, 0.0f, 1.0f));
-            }
-            if (inv_grad_b > 0.0f && wb < tol_b) {
-                edge_cov = std::min(edge_cov, std::clamp(wb * inv_grad_b + 0.5f, 0.0f, 1.0f));
-            }
-            if (inv_grad_d > 0.0f && wd < tol_d) {
-                edge_cov = std::min(edge_cov, std::clamp(wd * inv_grad_d + 0.5f, 0.0f, 1.0f));
-            }
-            if (edge_cov <= 0.0f) {
-                continue;
+            if (wa < tol_a || wb < tol_b || wd < tol_d) {
+                if (inv_grad_a > 0.0f && wa < tol_a) edge_cov = wa * inv_grad_a + 0.5f;
+                if (inv_grad_b > 0.0f && wb < tol_b) edge_cov = std::min(edge_cov, wb * inv_grad_b + 0.5f);
+                if (inv_grad_d > 0.0f && wd < tol_d) edge_cov = std::min(edge_cov, wd * inv_grad_d + 0.5f);
+                if (edge_cov <= 0.0f) {
+                    continue;
+                }
             }
             u32 color = solid;
-            const float q = wa * a.w + wb * b.w + wd * d.w;
+            const float q = wa * aw + wb * bw + d.w;
             if (q <= 0.0f) {
                 continue;
             }
             // Where on the face this pixel is, in true perspective.
-            const float fs = std::clamp((wa * a.u * a.w + wb * b.u * b.w + wd * d.u * d.w) / q, 0.0f, 1.0f);
-            const float ft = std::clamp((wa * a.v * a.w + wb * b.v * b.w + wd * d.v * d.w) / q, 0.0f, 1.0f);
+            const float inv_q = 1.0f / q;
+            const float fs = std::clamp((wa * au + wb * bu + du) * inv_q, 0.0f, 1.0f);
+            const float ft = std::clamp((wa * av + wb * bv + dv) * inv_q, 0.0f, 1.0f);
             bool bare = false;
             float dark = 0.0f;
             float corner_cov = 1.0f;

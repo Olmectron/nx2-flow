@@ -167,62 +167,55 @@ public:
     }
 
     void FillRect(int x, int y, int w, int h, u32 color) {
-        const int x0 = std::max(0, x), y0 = std::max(0, y);
-        const int x1 = std::min(width, x + w), y1 = std::min(height, y + h);
-        const u8 alpha = (color >> 24) & 0xFF;
-        for (int yy = y0; yy < y1; ++yy) {
-            if (alpha >= 0xFF) {
-                std::fill_n(pixels.data() + static_cast<std::size_t>(yy) * width + x0, x1 - x0,
-                            color);
-            } else {
-                for (int xx = x0; xx < x1; ++xx) {
-                    Blend(xx, yy, color, alpha);
-                }
-            }
-        }
+        FillClippedRect(x, y, std::int64_t{x} + w, std::int64_t{y} + h, color,
+                        static_cast<u8>(color >> 24));
     }
 
     void FillRoundRect(int x, int y, int w, int h, int r, u32 color) {
         if (w <= 0 || h <= 0) {
             return;
         }
-        r = std::clamp(r, 0, std::min(w, h) / 2);
-        if (r == 0) {
-            FillRect(x, y, w, h, color);
+        const std::int64_t left = x, top = y, right = left + w, bottom = top + h;
+        if (right <= 0 || bottom <= 0 || left >= width || top >= height) {
             return;
         }
-        if (h > 2 * r) {
-            FillRect(x, y + r, w, h - 2 * r, color);
+        r = std::clamp(r, 0, std::min(w, h) / 2);
+        if (r == 0) {
+            FillClippedRect(left, top, right, bottom, color, 255);
+            return;
         }
-        if (w > 2 * r) {
-            FillRect(x + r, y, w - 2 * r, r, color);
-            FillRect(x + r, y + h - r, w - 2 * r, r, color);
-        }
+        const auto inner_left = left + r, inner_right = right - r;
+        const auto inner_top = top + r, inner_bottom = bottom - r;
+        FillClippedRect(left, inner_top, right, inner_bottom, color, 255);
+        FillClippedRect(inner_left, top, inner_right, inner_top, color, 255);
+        FillClippedRect(inner_left, inner_bottom, inner_right, bottom, color, 255);
+
         const float rf = static_cast<float>(r);
+        const float inside = (rf - 0.5f) * (rf - 0.5f);
+        const float outside = (rf + 0.5f) * (rf + 0.5f);
         const u8 alpha = static_cast<u8>((color >> 24) & 0xFF);
-        const int corners[4][4] = {
-            {x, y, x + r, y + r},
-            {x + w - r, y, x + w - r, y + r},
-            {x, y + h - r, x + r, y + h - r},
-            {x + w - r, y + h - r, x + w - r, y + h - r},
+        const std::int64_t corners[4][4] = {
+            {left, top, inner_left, inner_top},
+            {inner_right, top, inner_right, inner_top},
+            {left, inner_bottom, inner_left, inner_bottom},
+            {inner_right, inner_bottom, inner_right, inner_bottom},
         };
         for (const auto& box : corners) {
-            const int x0 = std::max(0, box[0]), x1 = std::min(width, box[0] + r);
-            const int y0 = std::max(0, box[1]), y1 = std::min(height, box[1] + r);
-            const float cx = static_cast<float>(box[2]);
-            const float cy = static_cast<float>(box[3]);
+            const int x0 = ClipCoordinate(box[0], width), x1 = ClipCoordinate(box[0] + r, width);
+            const int y0 = ClipCoordinate(box[1], height), y1 = ClipCoordinate(box[1] + r, height);
             for (int py = y0; py < y1; ++py) {
-                const float dy = py + 0.5f - cy;
+                const float dy = static_cast<float>(py - box[3]) + 0.5f;
                 for (int px = x0; px < x1; ++px) {
-                    const float dx = px + 0.5f - cx;
-                    const float cover = std::clamp(rf - std::sqrt(dx * dx + dy * dy) + 0.5f, 0.0f, 1.0f);
-                    if (cover >= 1.0f) {
+                    const float dx = static_cast<float>(px - box[2]) + 0.5f;
+                    const float distance_sq = dx * dx + dy * dy;
+                    if (distance_sq <= inside) {
                         if (alpha >= 0xFF) {
                             pixels[static_cast<std::size_t>(py) * width + px] = color;
                         } else {
                             Blend(px, py, color, 255);
                         }
-                    } else if (cover > 0.0f) {
+                    } else if (distance_sq < outside) {
+                        const float cover = rf - std::sqrt(distance_sq) + 0.5f;
                         Blend(px, py, color, static_cast<u8>(cover * 255.0f + 0.5f));
                     }
                 }
@@ -269,6 +262,28 @@ public:
     }
 
 private:
+    static int ClipCoordinate(std::int64_t p, int limit) {
+        return static_cast<int>(std::clamp(p, std::int64_t{0}, std::int64_t{limit}));
+    }
+
+    void FillClippedRect(std::int64_t left, std::int64_t top, std::int64_t right,
+                         std::int64_t bottom, u32 color, u8 coverage) {
+        const int x0 = ClipCoordinate(left, width), x1 = ClipCoordinate(right, width);
+        const int y0 = ClipCoordinate(top, height), y1 = ClipCoordinate(bottom, height);
+        if (x0 >= x1) {
+            return;
+        }
+        for (int yy = y0; yy < y1; ++yy) {
+            if ((color >> 24) == 255 && coverage == 255) {
+                std::fill_n(pixels.data() + static_cast<std::size_t>(yy) * width + x0, x1 - x0, color);
+            } else {
+                for (int xx = x0; xx < x1; ++xx) {
+                    Blend(xx, yy, color, coverage);
+                }
+            }
+        }
+    }
+
     std::vector<u32> pixels;
     int width = kPanelW;
     int height = kPanelH;
