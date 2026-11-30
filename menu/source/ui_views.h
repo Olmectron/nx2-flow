@@ -637,15 +637,11 @@ inline bool CaseDetail(const BoxFace& f, float s, float t, bool& plastic, float&
     return true;
 }
 
-/// One triangle of a face, with the picture laid on it in true perspective. Without a
-/// picture it is filled with `solid`. With `mirror_floor` at or above zero the pixels are a
-/// reflection: they fade out over `mirror_span` pixels below that line. `aa_edges` marks which
-/// of the three barycentric weights (bit 0 = wa / opposite b-d, bit 1 = wb / opposite d-a,
-/// bit 2 = wd / opposite a-b) lie on an outer silhouette edge to anti-alias.
-inline void FillBoxTriangle(Canvas& c, const Image* img, u32 solid, const BoxFace& face,
-                            const BoxVertex& a, const BoxVertex& b, const BoxVertex& d,
-                            float shade, u32 shade_to, bool smooth, float mirror_floor,
-                            float mirror_span, u8 aa_edges = 0) {
+template<bool Mirror, bool Smooth>
+inline void FillBoxTrianglePixels(Canvas& c, const Image* img, u32 solid, const BoxFace& face,
+                                  const BoxVertex& a, const BoxVertex& b, const BoxVertex& d,
+                                  float shade, u32 shade_to, float mirror_floor, float mirror_span,
+                                  u8 aa_edges) {
     const float area = (b.x - a.x) * (d.y - a.y) - (b.y - a.y) * (d.x - a.x);
     if (!std::isfinite(area) || std::abs(area) < 0.5f) {
         return;
@@ -684,15 +680,19 @@ inline void FillBoxTriangle(Canvas& c, const Image* img, u32 solid, const BoxFac
     const float ih = textured ? static_cast<float>(img->h - 1) : 0.0f;
     u32* const pixels = c.Data();
     const int stride = c.Width();
+    const float fade_span = std::max(mirror_span, 1.0f);
     for (int y = y0; y < y1; ++y) {
         const float py = y + 0.5f;
         u32 base_fade = 256;
-        if (mirror_floor >= 0.0f) {
-            const float f = 1.0f - (py - mirror_floor) / std::max(mirror_span, 1.0f);
+        if constexpr (Mirror) {
+            const float f = 1.0f - (py - mirror_floor) / fade_span;
             if (f <= 0.0f || py < mirror_floor) {
                 continue;
             }
             base_fade = static_cast<u32>(64.0f * f * f);
+            if (base_fade == 0) {
+                continue;
+            }
         }
         const float px0 = x0 + 0.5f;
         float wa = ((b.x - px0) * (d.y - py) - (b.y - py) * (d.x - px0)) * inv_area;
@@ -739,7 +739,7 @@ inline void FillBoxTriangle(Canvas& c, const Image* img, u32 solid, const BoxFac
             } else if (textured) {
                 const float u = (face.u0 + (face.u1 - face.u0) * fs) * iw;
                 const float v = ft * ih;
-                if (smooth) {
+                if constexpr (Smooth) {
                     color = SampleImage(*img, u, v);
                 } else {
                     const int ui = std::clamp(static_cast<int>(u + 0.5f), 0, img->w - 1);
@@ -771,6 +771,32 @@ inline void FillBoxTriangle(Canvas& c, const Image* img, u32 solid, const BoxFac
             }
             dst = 0xFF000000u | (bl << 16) | (g << 8) | r;
         }
+    }
+}
+
+/// One triangle of a face, with the picture laid on it in true perspective. Without a
+/// picture it is filled with `solid`. With `mirror_floor` at or above zero the pixels are a
+/// reflection: they fade out over `mirror_span` pixels below that line. `aa_edges` marks which
+/// of the three barycentric weights (bit 0 = wa / opposite b-d, bit 1 = wb / opposite d-a,
+/// bit 2 = wd / opposite a-b) lie on an outer silhouette edge to anti-alias.
+inline void FillBoxTriangle(Canvas& c, const Image* img, u32 solid, const BoxFace& face,
+                            const BoxVertex& a, const BoxVertex& b, const BoxVertex& d,
+                            float shade, u32 shade_to, bool smooth, float mirror_floor,
+                            float mirror_span, u8 aa_edges = 0) {
+    if (mirror_floor >= 0.0f) {
+        if (smooth) {
+            FillBoxTrianglePixels<true, true>(c, img, solid, face, a, b, d, shade, shade_to,
+                                             mirror_floor, mirror_span, aa_edges);
+        } else {
+            FillBoxTrianglePixels<true, false>(c, img, solid, face, a, b, d, shade, shade_to,
+                                              mirror_floor, mirror_span, aa_edges);
+        }
+    } else if (smooth) {
+        FillBoxTrianglePixels<false, true>(c, img, solid, face, a, b, d, shade, shade_to,
+                                          mirror_floor, mirror_span, aa_edges);
+    } else {
+        FillBoxTrianglePixels<false, false>(c, img, solid, face, a, b, d, shade, shade_to,
+                                           mirror_floor, mirror_span, aa_edges);
     }
 }
 

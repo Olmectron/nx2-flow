@@ -61,6 +61,17 @@ void TestCoverEdge() {
     Check(Pixel(canvas, 7, 2) == Black, "pixels outside the cover remain untouched");
 }
 
+void TestCaseTriangleEdge() {
+    Ui::Canvas canvas;
+    canvas.Resize(32, 32);
+    canvas.Clear(Black);
+    Ui::FillBoxTriangle(canvas, nullptr, White, {}, {4.5f, 4, 1, 0.5f, 0.5f},
+                        {14.5f, 4, 1, 0.5f, 0.5f}, {4.5f, 14, 1, 0.5f, 0.5f},
+                        0, Black, false, -1, 0, 2);
+    Check(Pixel(canvas, 4, 7) == Ui::MakeColor(127, 127, 127),
+          "half-covered 3D case silhouette blends a triangle edge");
+}
+
 void TestClippedDrawing() {
     Ui::Canvas canvas;
     canvas.Resize(32, 32);
@@ -110,6 +121,7 @@ int main() {
     TestRoundRect();
     TestCoverSampling();
     TestCoverEdge();
+    TestCaseTriangleEdge();
     TestClippedDrawing();
     TestOpacity();
     std::printf("%d rendering checks, %d failed\n", checks, failures);
