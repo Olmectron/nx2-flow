@@ -72,6 +72,31 @@ void TestCaseTriangleEdge() {
           "half-covered 3D case silhouette blends a triangle edge");
 }
 
+void TestJoinedCoverEdges() {
+    Ui::Canvas canvas;
+    canvas.Resize(32, 48);
+    const Ui::Image cover{1, 1, {White}};
+    for (const float joint : {7.25f, 7.5f, 7.75f}) {
+        const Ui::Quad left{2.25f, joint, 4, 20, 4, 20};
+        const Ui::Quad right{joint, 13.75f, 4, 20, 4, 20};
+        for (const bool spine_left : {false, true}) {
+            canvas.Clear(Black);
+            const Ui::QuadJoins joins{.left = !spine_left, .right = spine_left};
+            Ui::BlitQuad(canvas, cover, spine_left ? left : right, 0, 1, 0, Black, false, false, 0, joins);
+            Ui::BlitQuad(canvas, cover, spine_left ? right : left, 0, 1, 0, Black, false, true);
+            Check(Pixel(canvas, 7, 10) == White,
+                  "opaque faces fill the fractional joint on either side of the cover");
+        }
+
+        canvas.Clear(Black);
+        Ui::BlitQuad(canvas, cover, left, 0, 1, 0, Black, true, false, 0, {.right = true});
+        Ui::BlitQuad(canvas, cover, right, 0, 1, 0, Black, true, false, 0, {.left = true});
+        Check(Pixel(canvas, 7, 24) == Pixel(canvas, 6, 24) &&
+              Pixel(canvas, 7, 24) == Pixel(canvas, 8, 24) && Pixel(canvas, 7, 24) != Black,
+              "joined reflections fade exactly once on the split column");
+    }
+}
+
 void TestClippedDrawing() {
     Ui::Canvas canvas;
     canvas.Resize(32, 32);
@@ -122,6 +147,7 @@ int main() {
     TestCoverSampling();
     TestCoverEdge();
     TestCaseTriangleEdge();
+    TestJoinedCoverEdges();
     TestClippedDrawing();
     TestOpacity();
     std::printf("%d rendering checks, %d failed\n", checks, failures);

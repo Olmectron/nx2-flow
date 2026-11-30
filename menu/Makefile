@@ -9,6 +9,7 @@
 #                        try it against a sender with no console, or against itself
 #   make partstest       a PC program that checks how games kept in parts are listed and read
 #                        (tools/test_parts.sh builds both, makes their pretend cards and runs them)
+#   make uitest          build out/preview/ui_render_test for the host pixel checks
 #   make font            source/font_baked.h again (tools/bake_font.py)
 #   make clean
 

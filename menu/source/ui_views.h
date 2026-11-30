@@ -152,6 +152,11 @@ inline int ClipPixelBound(double bound, int limit) {
     return static_cast<int>(std::clamp(bound, 0.0, static_cast<double>(limit)));
 }
 
+struct QuadJoins {
+    bool left = false;
+    bool right = false;
+};
+
 /// Draws the part of `img` between `u0` and `u1` (0..1 across the picture) into `q`.
 /// `shade` moves the picture towards `shade_to` (0 = as is, 1 = that colour). With `mirror`
 /// the picture is drawn upside down under the quad and fades out downwards, as a reflection
@@ -159,15 +164,19 @@ inline int ClipPixelBound(double bound, int limit) {
 /// the picture; reflections use the cheaper nearest-pixel sampling.
 template<bool Mirror, bool Smooth>
 inline void BlitQuadPixels(Canvas& c, const Image& img, const Quad& q, float u0, float u1,
-                           float shade, u32 shade_to, float mirror_gap) {
+                           float shade, u32 shade_to, float mirror_gap, QuadJoins joins) {
     const float span = q.x1 - q.x0;
     if (img.Empty() || !(span > 0.0f) || !std::isfinite(span)) {
         return;
     }
-    const int xa = ClipPixelBound(std::floor(q.x0), c.Width());
-    const int xb = ClipPixelBound(std::ceil(q.x1), c.Width());
-    const int x_full_begin = ClipPixelBound(std::ceil(q.x0), c.Width());
-    const int x_full_end = ClipPixelBound(std::floor(q.x1), c.Width());
+    // Opaque sides underlap the cover at the join. Reflections share a single pixel
+    // boundary so a column is faded by just one face. Keep the original sampling geometry.
+    const float raster_left = joins.left ? (Mirror ? std::round(q.x0) : std::floor(q.x0)) : q.x0;
+    const float raster_right = joins.right ? (Mirror ? std::round(q.x1) : std::ceil(q.x1)) : q.x1;
+    const int xa = ClipPixelBound(std::floor(raster_left), c.Width());
+    const int xb = ClipPixelBound(std::ceil(raster_right), c.Width());
+    const int x_full_begin = ClipPixelBound(std::ceil(raster_left), c.Width());
+    const int x_full_end = ClipPixelBound(std::floor(raster_right), c.Width());
     const u32 keep = static_cast<u32>((1.0f - std::clamp(shade, 0.0f, 1.0f)) * 256.0f);
     const u32 lose = 256 - keep;
     const u32 tr = shade_to & 0xFF, tg = (shade_to >> 8) & 0xFF, tb = (shade_to >> 16) & 0xFF;
@@ -175,7 +184,7 @@ inline void BlitQuadPixels(Canvas& c, const Image& img, const Quad& q, float u0,
     const int stride = c.Width();
     for (int x = xa; x < xb; ++x) {
         const float cov_x = x >= x_full_begin && x < x_full_end ? 1.0f :
-            std::min(x + 1.0f, q.x1) - std::max(static_cast<float>(x), q.x0);
+            std::min(x + 1.0f, raster_right) - std::max(static_cast<float>(x), raster_left);
         const float t = std::clamp((x + 0.5f - q.x0) / span, 0.0f, 1.0f);
         const float top = q.top0 + (q.top1 - q.top0) * t;
         const float h = q.h0 + (q.h1 - q.h0) * t;
@@ -252,15 +261,16 @@ inline void BlitQuadPixels(Canvas& c, const Image& img, const Quad& q, float u0,
 }
 
 inline void BlitQuad(Canvas& c, const Image& img, const Quad& q, float u0, float u1, float shade,
-                     u32 shade_to, bool mirror, bool smooth, float mirror_gap = 0.0f) {
+                     u32 shade_to, bool mirror, bool smooth, float mirror_gap = 0.0f,
+                     QuadJoins joins = {}) {
     if (mirror) {
         if (!g_shelf_reflections) return;
-        if (smooth) BlitQuadPixels<true, true>(c, img, q, u0, u1, shade, shade_to, mirror_gap);
-        else BlitQuadPixels<true, false>(c, img, q, u0, u1, shade, shade_to, mirror_gap);
+        if (smooth) BlitQuadPixels<true, true>(c, img, q, u0, u1, shade, shade_to, mirror_gap, joins);
+        else BlitQuadPixels<true, false>(c, img, q, u0, u1, shade, shade_to, mirror_gap, joins);
     } else if (smooth) {
-        BlitQuadPixels<false, true>(c, img, q, u0, u1, shade, shade_to, mirror_gap);
+        BlitQuadPixels<false, true>(c, img, q, u0, u1, shade, shade_to, mirror_gap, joins);
     } else {
-        BlitQuadPixels<false, false>(c, img, q, u0, u1, shade, shade_to, mirror_gap);
+        BlitQuadPixels<false, false>(c, img, q, u0, u1, shade, shade_to, mirror_gap, joins);
     }
 }
 
@@ -1357,6 +1367,7 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
                          static_cast<int>(q.x1 - q.x0), static_cast<int>(q.h0));
             return;
         }
+        QuadJoins cover_joins;
         if (g_shelf_cases && turn <= 0.0f) {
             // A case, not a picture: the side that the angle shows. The tall edge is the
             // one nearer the eye, so the side beyond it is in view; seen square on, a sliver
@@ -1388,17 +1399,20 @@ inline void DrawShelf(Canvas& c, Font& font, const ShelfView& v,
                 const bool art = spine && item.full_wrap;
                 const Image& img = art ? *item.cover : plastic;
                 const float su0 = art ? kWrapFace : 0.0f, su1 = art ? 1.0f - kWrapFace : 1.0f;
-                BlitQuad(c, img, s, su0, su1, side_shade, shade_to, true, false, gap);
-                BlitQuad(c, img, s, su0, su1, side_shade, shade_to, false, false);
+                const QuadJoins joins{.left = !outer_left, .right = outer_left};
+                BlitQuad(c, img, s, su0, su1, side_shade, shade_to, true, false, gap, joins);
+                BlitQuad(c, img, s, su0, su1, side_shade, shade_to, false, false, 0, joins);
             };
             if (left_w >= 1.0f) {
                 side(q.x0 - left_w, q.x0, q.h0, true);
+                cover_joins.left = true;
             }
             if (right_w >= 1.0f) {
                 side(q.x1 + right_w, q.x1, q.h1, false);
+                cover_joins.right = true;
             }
         }
-        BlitQuad(c, *item.cover, q, u0, u1, p.shade, shade_to, true, false, gap);
+        BlitQuad(c, *item.cover, q, u0, u1, p.shade, shade_to, true, false, gap, cover_joins);
         BlitQuad(c, *item.cover, q, u0, u1, p.shade, shade_to, false, true);
     };
 
