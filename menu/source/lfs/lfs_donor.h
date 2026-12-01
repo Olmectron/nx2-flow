@@ -28,6 +28,8 @@
 #pragma once
 #pragma GCC diagnostic ignored "-Wunused-function"  // (each program uses some of these)
 
+#include "lfs_folder.h"  // LayeredFolderId: the 0400 folder name for a 0100 title (#60)
+
 enum { MODE_AUTO, MODE_CURRENT, MODE_RANDOM, MODE_TITLE };
 // (selfsave: the saves the game plays with when it runs in place of itself, its installed copy: 0 the console's own (the default,
 // and what a plain start of it uses), 1 to 9 a save slot of the card, swapped in as with any other donor. slot is for other donors)
@@ -184,8 +186,11 @@ static int has(u64 id) {
         if (folder_of(lfs_ids[k]) == folder_of(id)) return 1;
     return 0;
 }
-// The program id a title runs with, which names its kaiHEN folder: an enhanced edition (a 01 id with its 04 beside it) runs as 04.
-static u64 run_id(u64 id) { return (id >> 56) == 0x01 && has(base04(id)) ? base04(id) : id; }
+// The folder name a title's game is staged under in kaiHEN's LayeredFS (sdmc:/kaihen/contents/<folder>): every 0100 title runs
+// in the 04 range, so its files are staged under a 0400 folder, whether it is an enhanced edition or a plain Switch 1 game (#60:
+// a plain 0100 donor was staged under 0100 where kaiHEN read 0400, so the donor started unmodified). A native 04 title keeps its
+// own folder. This is only the staging folder name; the donor selection below (is_edition/is_compat) still uses has(base04()).
+static u64 run_id(u64 id) { return LayeredFolderId(id); }
 static int is_compat(u64 d) { return (d >> 56) == 0x01 && !has(base04(d)); }
 static int is_edition(u64 d) { return ((d >> 56) == 0x01 && has(base04(d))) || ((d >> 56) == 0x04 && has(base01(d))); }
 // An installed title's main program's main.npdm flags (its byte 0x0C: bit 0 64-bit, bits 1-3 the address space), -1 if they
