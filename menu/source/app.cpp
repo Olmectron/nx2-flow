@@ -1241,6 +1241,9 @@ void App::BeginDump(bool layered) {
     if (Exists(into)) {
         into = games_folder + "/" + name + " [" + std::to_string(static_cast<long long>(time * 1000)) + "]" + (layered ? "" : ".xci");
     }
+    if (!CardTakesName(into)) { // (a name the card refuses: a plain one, which it takes)
+        into = games_folder + "/Game card [" + std::to_string(static_cast<long long>(time * 1000)) + "]" + (layered ? "" : ".xci");
+    }
     const std::uint64_t need = unpacking.size + (64ull << 20);
     const std::uint64_t free = Extract::FreeSpace(OnCard("/"));
     if (free && free < need) {
@@ -1594,6 +1597,12 @@ void App::BeginUnpack() {
     std::string into = games_folder + "/" + name;
     if (Exists(into)) {
         into += " [" + (unpacking.id.empty() ? std::to_string(static_cast<long long>(time * 1000)) : unpacking.id) + "]";
+    }
+    if (!CardTakesName(into)) { // (a name the card refuses: the game's id, or a time, which it takes)
+        into = games_folder + "/" + (unpacking.id.empty() ? "game" : unpacking.id);
+        if (Exists(into)) {
+            into += " [" + std::to_string(static_cast<long long>(time * 1000)) + "]";
+        }
     }
     unpack_into = into;
     std::string error;

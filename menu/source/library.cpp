@@ -506,11 +506,40 @@ bool IsGameFolder(const std::string& card_path) {
 }
 
 std::string FolderNameFor(const std::string& title, const std::string& fallback) {
+    // Only printable ASCII is kept: the console's card refuses some characters in a name (U+A789, the "꞉" titles use for a
+    // colon, and Japanese ones were seen refused), and which are refused isn't known. A colon, or a look-alike of one, is
+    // " -"; anything else not ASCII is left out (and a run of spaces is one).
     std::string name;
-    for (const char ch : title) {
-        const bool bad = static_cast<unsigned char>(ch) < 0x20 || std::strchr("\\/:*?\"<>|", ch) != nullptr;
-        if (!bad && name.size() < 80) {
+    auto put = [&name](char ch) {
+        if (ch == ' ' && (name.empty() || name.back() == ' ')) {
+            return;
+        }
+        if (name.size() < 80) {
             name += ch;
+        }
+    };
+    for (std::size_t at = 0; at < title.size();) {
+        const unsigned char lead = static_cast<unsigned char>(title[at]);
+        const std::size_t len = lead < 0x80 ? 1 : (lead >> 5) == 0x6 ? 2 : (lead >> 4) == 0xE ? 3 : (lead >> 3) == 0x1E ? 4 : 1;
+        char32_t code = lead < 0x80 ? lead : 0xFFFD; // (a byte that isn't UTF-8 is left out)
+        if (len > 1 && at + len <= title.size()) {
+            code = lead & (0x7F >> len);
+            for (std::size_t k = 1; k < len; ++k) {
+                code = (code << 6) | (static_cast<unsigned char>(title[at + k]) & 0x3F);
+            }
+        }
+        at += len > 1 && at + len <= title.size() ? len : 1;
+        if (code == U':' || code == 0xA789 || code == 0xFF1A || code == 0xFE13 || code == 0x2236) {
+            put(' ');
+            put('-');
+            put(' ');
+        } else if (code >= 0x20 && code < 0x7F && !std::strchr("\\/*?\"<>|", static_cast<char>(code))) {
+            put(static_cast<char>(code));
+        } else if (code == 0x3000 || code == 0xA0) { // (wide and no-break spaces)
+            put(' ');
+        } else if (code >= 0xC0 && code <= 0xFF && code != 0xD7 && code != 0xF7) { // (Latin-1's letters: é is e)
+            static const char kPlain[] = "AAAAAAACEEEEIIIIDNOOOOO_OUUUUYTsaaaaaaaceeeeiiiidnooooo_ouuuuyty";
+            put(kPlain[code - 0xC0]);
         }
     }
     name = Trim(name);
@@ -521,6 +550,15 @@ std::string FolderNameFor(const std::string& title, const std::string& fallback)
         name.erase(0, 1);
     }
     return name.empty() ? fallback : name;
+}
+
+bool CardTakesName(const std::string& card_path) {
+    const std::string path = OnCard(card_path);
+    if (mkdir(path.c_str(), 0777) != 0) {
+        return false;
+    }
+    rmdir(path.c_str());
+    return true;
 }
 
 int CountGames(const std::string& card_path) {
