@@ -74,7 +74,7 @@ $(OUT)/zstd/%.o: $(ZSTD)/%.c
 HOSTCXX  ?= g++
 PYTHON   ?= python
 
-.PHONY: all clean preview nettest partstest nacptest copytest diagtest healthtest lz4btest font
+.PHONY: all clean preview nettest partstest nacptest copytest savetest diagtest healthtest lz4btest font
 all: $(OUT)/$(TARGET).nro
 
 $(OUT):
@@ -129,6 +129,12 @@ nacptest:
 copytest:
 	mkdir -p $(OUT)/preview
 	$(HOSTCXX) -std=gnu++20 -O2 -Wall -Isource -I$(PARTS) preview/copy_test.cpp source/library.cpp source/nup.cpp source/images.cpp -o $(OUT)/preview/copy_test$(EXE)
+
+# Host unit tests for the save manager (slot backups: make, list, restore, delete, safe restore).
+savetest:
+	mkdir -p $(OUT)/preview
+	$(HOSTCXX) -std=gnu++20 -O2 -Wall -Wextra -Isource -I$(PARTS) preview/save_manager_test.cpp source/library.cpp source/nup.cpp source/images.cpp -o $(OUT)/preview/save_manager_test$(EXE)
+	$(OUT)/preview/save_manager_test$(EXE)
 
 # Host diagnostics and log tail viewer tests, on a PC.
 ifeq ($(shell uname -s),Linux)

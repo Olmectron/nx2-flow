@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <set>
+#include <utility>
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -1068,6 +1069,262 @@ bool RemoveFolder(const std::string& card_path) {
         ok = RemoveFolder(card_path + "/" + name) && ok;
     }
     return rmdir(OnCard(card_path).c_str()) == 0 && ok;
+}
+
+// ---------------------------------------------------------------- save manager (backups of a slot)
+
+std::string BackupsFolder(const Game& game) {
+    return game.Folder() + "/save-backups";
+}
+
+std::string BackupStamp(std::time_t when) {
+    std::tm tm{};
+    if (!gmtime_r(&when, &tm)) {
+        return std::string{};
+    }
+    char buf[32];
+    if (!std::strftime(buf, sizeof buf, "%Y%m%d-%H%M%S", &tm)) {
+        return std::string{};
+    }
+    return buf;
+}
+
+namespace {
+
+// A backup's name as (stamp, k) for a stable newest-first order: "20261202-030405" → (…, 1), "…-2" → (…, 2). The plain
+// name sorts wrongly past a tenth backup in the same second ("-9" > "-10"), so the number is read out.
+std::pair<std::string, int> BackupOrder(const std::string& name) {
+    const std::size_t dash = name.rfind('-');
+    // (the stamp itself has a dash; a suffix only follows a 15-char stamp and a second dash)
+    if (dash == 15 && name.size() > 16) {
+        bool digits = true;
+        for (std::size_t k = 16; k < name.size(); ++k) {
+            digits = digits && name[k] >= '0' && name[k] <= '9';
+        }
+        if (digits) {
+            return {name.substr(0, 15), std::atoi(name.c_str() + 16)};
+        }
+    }
+    return {name, 1};
+}
+
+// Where a restore's staging and set-aside copies live: `<game>/save-backups/.restore`. It is out of <game>/saves and
+// lfs-saves, so a set-aside copy never shows up as a slot that could be chosen or deleted; and it holds no .meta, so it
+// is never listed as a backup.
+std::string RestoreArea(const Game& game) {
+    return BackupsFolder(game) + "/.restore";
+}
+
+// A name for a slot's folder that is safe as one path part and tells two folders apart. A FNV-1a hash of the whole path
+// is always kept at the end: a readable head alone would let "slot 2" and "slot_2" share a name.
+std::string SlotTag(const std::string& folder) {
+    std::string head;
+    for (const char ch : folder) {
+        const bool fine = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' ||
+                          ch == '.';
+        head += fine ? ch : '_';
+    }
+    if (head.size() > 80) {
+        head = head.substr(0, 80);
+    }
+    std::uint32_t hash = 2166136261u; // (the same path gives the same name every time)
+    for (const char ch : folder) {
+        hash = (hash ^ static_cast<std::uint8_t>(ch)) * 16777619u;
+    }
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%08x", hash);
+    return head + "-" + buf;
+}
+
+// A free set-aside name in the restore area, so an earlier restore's copy is kept rather than overwritten.
+std::string FreeAside(const std::string& base) {
+    if (!Exists(base)) {
+        return base;
+    }
+    for (int k = 2;; ++k) {
+        const std::string name = base + "-" + std::to_string(k);
+        if (!Exists(name)) {
+            return name;
+        }
+    }
+}
+
+} // namespace
+
+std::vector<std::string> ListBackups(const Game& game) {
+    std::vector<std::string> files;
+    std::vector<std::string> names = ListFolders(BackupsFolder(game), &files);
+    // (only a backup that was fully made counts: its sidecar holds the slot, and it is written last; a copy cut off
+    // before that is left out rather than offered as something to put back)
+    std::vector<std::string> out;
+    for (const std::string& name : names) {
+        // (a name with a leading dot is the restore area or something else set aside, never a backup)
+        if (name.empty() || name[0] == '.') {
+            continue;
+        }
+        if (!BackupSlot(game, name).empty()) {
+            out.push_back(name);
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) {
+        const auto [sa, ka] = BackupOrder(a);
+        const auto [sb, kb] = BackupOrder(b);
+        return sa != sb ? sa > sb : ka > kb;
+    });
+    return out;
+}
+
+std::string BackupSlot(const Game& game, const std::string& backup) {
+    const Settings meta = ReadSettings(BackupsFolder(game) + "/" + backup + ".meta");
+    const auto it = meta.find("slot");
+    return it == meta.end() ? std::string{} : it->second;
+}
+
+std::string BackupWhen(const Game& game, const std::string& backup) {
+    const Settings meta = ReadSettings(BackupsFolder(game) + "/" + backup + ".meta");
+    const auto it = meta.find("when");
+    return it == meta.end() ? std::string{} : it->second;
+}
+
+bool MakeBackup(const Game& game, const std::string& slot, const std::string& from_folder, std::string& name,
+                std::string& error) {
+    name.clear();
+    if (!IsFolder(from_folder)) {
+        error = "the slot has no saved data to back up";
+        return false;
+    }
+    std::vector<std::string> files;
+    if (ListFolders(from_folder, &files).empty() && files.empty()) {
+        // (nothing saved yet: a backup of nothing would only be offered to put back over a slot that has since filled)
+        error = "the slot has nothing saved yet";
+        return false;
+    }
+    const std::string stamp = BackupStamp(std::time(nullptr));
+    if (stamp.empty()) {
+        error = "the time couldn't be read";
+        return false;
+    }
+    // (a backup made twice in the same second: the later one gets a -2, -3 ... so neither is lost)
+    const std::string folder = BackupsFolder(game);
+    std::string candidate = stamp;
+    for (int k = 2; Exists(folder + "/" + candidate) || Exists(folder + "/" + candidate + ".meta"); ++k) {
+        candidate = stamp + "-" + std::to_string(k);
+    }
+    if (!CopyFolder(from_folder, folder + "/" + candidate, error)) {
+        RemoveFolder(folder + "/" + candidate); // (a half-written backup is not kept)
+        return false;
+    }
+    Settings meta;
+    meta["slot"] = slot.empty() || slot == "default" ? "default" : slot;
+    meta["when"] = stamp;
+    meta["title"] = game.title;
+    if (!WriteSettings(folder + "/" + candidate + ".meta", meta)) {
+        RemoveFolder(folder + "/" + candidate);
+        error = "the backup's note couldn't be written";
+        return false;
+    }
+    name = candidate;
+    return true;
+}
+
+bool RecoverSlot(const Game& game, const std::string& folder) {
+    const std::string base = RestoreArea(game) + "/" + SlotTag(folder);
+    const std::string pending = base + ".pending";
+    // (a restore cut off between moving the slot aside and putting the backup in place: the slot's own saves are still
+    // in `.pending`, and the slot itself is gone; put them back rather than leave nothing there)
+    if (!IsFolder(folder) && IsFolder(pending)) {
+        return rename(OnCard(pending).c_str(), OnCard(folder).c_str()) == 0;
+    }
+    return true;
+}
+
+bool RestoreBackup(const Game& game, const std::string& backup, const std::string& to_folder, std::string& error) {
+    if (backup.empty() || backup[0] == '.' || backup.find('/') != std::string::npos) {
+        error = "that isn't a backup";
+        return false;
+    }
+    const std::string from = BackupsFolder(game) + "/" + backup;
+    if (!IsFolder(from)) {
+        error = "the backup isn't there";
+        return false;
+    }
+    if (BackupSlot(game, backup).empty()) {
+        error = "the backup wasn't fully made (its note is missing)";
+        return false;
+    }
+    if (to_folder.empty()) {
+        error = "the backup doesn't say which slot it is from";
+        return false;
+    }
+    const std::string to = to_folder;
+    // (the slot's own saves are moved to `.pending` in the game's restore area, off <game>/saves so they never show up as
+    // a slot; once the backup is in place they are kept as `.old` beside it, so a wrong choice can be undone. They are
+    // never deleted. RecoverSlot puts a `.pending` back if a cut-off restore left the slot gone.)
+    const std::string base = RestoreArea(game) + "/" + SlotTag(to);
+    const std::string staging = base + ".new";
+    const std::string pending = base + ".pending";
+    RemoveFolder(staging); // (an earlier cut-off restore's copy, if any)
+    if (IsFolder(staging)) {
+        error = "an earlier restore's copy couldn't be cleared";
+        return false;
+    }
+    // (a slot moved aside by a cut-off restore, and the slot is gone now: bring it back before this one)
+    if (!RecoverSlot(game, to)) {
+        error = "the slot's saves couldn't be brought back from beside it";
+        return false;
+    }
+    // (a leftover `.pending` with the slot now present: an earlier restore got the backup in but was cut off before it
+    // set the old saves aside; keep them as `.old` rather than overwrite them)
+    if (IsFolder(pending) && IsFolder(to)) {
+        rename(OnCard(pending).c_str(), OnCard(FreeAside(base + ".old")).c_str());
+    }
+    if (!CopyFolder(from, staging, error)) {
+        RemoveFolder(staging);
+        return false;
+    }
+    const bool had_old = IsFolder(to);
+    if (had_old && rename(OnCard(to).c_str(), OnCard(pending).c_str()) != 0) {
+        RemoveFolder(staging);
+        error = "the slot's current data couldn't be moved aside";
+        return false;
+    }
+    if (rename(OnCard(staging).c_str(), OnCard(to).c_str()) != 0) {
+        // (the backup's copy couldn't be put in place: the slot gets its own saves back)
+        if (had_old) {
+            rename(OnCard(pending).c_str(), OnCard(to).c_str());
+        }
+        RemoveFolder(staging);
+        error = "the backup couldn't be put in place";
+        return false;
+    }
+    if (had_old) {
+        // (the slot's saves from before this restore, kept beside the slot's new ones; it is fine to leave them as
+        // `.pending` if this fails, the next restore sets them aside then)
+        rename(OnCard(pending).c_str(), OnCard(FreeAside(base + ".old")).c_str());
+    }
+    return true;
+}
+
+bool DeleteBackup(const Game& game, const std::string& backup) {
+    if (backup.empty() || backup[0] == '.' || backup.find('/') != std::string::npos) {
+        return false; // (not a backup: the restore area, or a name that would reach outside the folder)
+    }
+    const std::string folder = BackupsFolder(game);
+    const std::string dir = folder + "/" + backup;
+    const std::string meta = dir + ".meta";
+    if (IsFolder(dir) && !RemoveFolder(dir)) {
+        // (what is left of it can't be put back as a whole one: its sidecar is set apart under a name no listing reads,
+        // so the remains stay out of the list until a later delete finishes the job)
+        rename(OnCard(meta).c_str(), OnCard(meta + ".incomplete").c_str());
+        return false;
+    }
+    if (Exists(meta) && std::remove(OnCard(meta).c_str()) != 0) {
+        return false;
+    }
+    if (Exists(meta + ".incomplete")) {
+        std::remove(OnCard(meta + ".incomplete").c_str()); // (a set-apart sidecar from an earlier failed delete)
+    }
+    return true;
 }
 
 } // namespace Flow
