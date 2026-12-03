@@ -433,6 +433,7 @@ LayeredPreview PreviewLayered(const LayeredStart& start) {
     out.bits_unknown = p.bits_unknown != 0;
     out.bits = p.bits;
     out.services = p.services;
+    out.standin_old = p.standin_old;
     out.small = p.small;
     out.note = p.note;
     out.save = p.save, out.journal = p.journal, out.need = p.need, out.need_journal = p.need_journal;

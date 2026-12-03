@@ -196,10 +196,11 @@ struct Find {
     std::string own_folder; // The folder that was listed as this game, as a path of the card.
 };
 
-/// A game that isn't a NUP container: a game folder, or an NSP file (a path of the card).
+/// A game that isn't a NUP container: a game folder, or an NSP file (a path of the card), whole or in parts ("Game.nsp.001").
 struct Other {
     std::string path;
     bool folder{};
+    std::vector<Nup::Part> parts; // (in parts: them, as the C library takes them; empty for a whole file)
 };
 
 bool EndsWith(const std::string& name, const char* end) {
@@ -220,7 +221,19 @@ void FindGames(const std::string& folder, int deeper, bool nameless_asked, std::
     if (others) {
         for (const std::string& file : files) {
             if (EndsWith(file, ".nsp") || EndsWith(file, ".xci")) {
-                others->push_back({here + "/" + file, false});
+                others->push_back({here + "/" + file, false, {}});
+                continue;
+            }
+            // (an NSP or a game card's dump in parts: listed by its first; its parts aren't asked about as a NUP's)
+            std::vector<Nup::Part> parts;
+            const int n = Nup::OtherEntry(dir, file, parts);
+            if (n > 1) {
+                for (const Nup::Part& part : parts) {
+                    taken.insert(part.path);
+                }
+                others->push_back({here + "/" + file, false, std::move(parts)});
+            } else if (n < 0) {
+                taken.insert(dir + "/" + file);
             }
         }
     }
@@ -441,32 +454,48 @@ Game ReadFolderGame(const std::string& card_path) {
             std::fclose(out);
         }
     }
+    game.note = "Ready for LayeredFS";
     struct stat st;
     if (stat(OnCard(card_path + "/romfs.bin").c_str(), &st) == 0) {
-        game.size = static_cast<std::uint64_t>(st.st_size);
+        game.size = RomfsBytes(card_path + "/romfs.bin");
         game.mtime = st.st_mtime;
+        if (S_ISDIR(st.st_mode)) {
+            game.note += " (romfs.bin in parts)";
+        }
     }
-    game.note = "Ready for LayeredFS";
     return game;
 }
 
 /// An NSP file, as the shelf shows it: its title id from its ticket's name (or from its own name), its name from its file's.
-Game ReadNspGame(const std::string& card_path) {
+/// `parts`: its parts, when it is in parts (the first is card_path).
+Game ReadNspGame(const std::string& card_path, const std::vector<Nup::Part>& parts = {}) {
     Game game;
     game.form = Game::Form::Nsp;
     game.path = card_path;
     game.file = card_path.substr(card_path.rfind('/') + 1);
-    game.parts.push_back({card_path, 0});
-    struct stat st;
-    if (stat(OnCard(card_path).c_str(), &st) == 0) {
-        game.size = static_cast<std::uint64_t>(st.st_size);
-        game.parts[0].size = game.size;
-        game.mtime = st.st_mtime;
+    if (parts.size() > 1) {
+        for (const Nup::Part& part : parts) {
+            game.parts.push_back({CardPath(part.path), part.size});
+            game.size += part.size;
+            struct stat st;
+            if (stat(part.path.c_str(), &st) == 0) {
+                game.mtime = std::max(game.mtime, static_cast<std::int64_t>(st.st_mtime));
+            }
+        }
+    } else {
+        game.parts.push_back({card_path, 0});
+        struct stat st;
+        if (stat(OnCard(card_path).c_str(), &st) == 0) {
+            game.size = static_cast<std::uint64_t>(st.st_size);
+            game.parts[0].size = game.size;
+            game.mtime = st.st_mtime;
+        }
     }
     // the PFS0's names: "<rights id>.tik", whose first 16 digits are the title's
     const std::vector<unsigned char> head = ReadSmall(OnCard(card_path), 0x10000);
     if (head.size() >= 0x104 && std::memcmp(head.data() + 0x100, "HEAD", 4) == 0) {
         // a game card's dump (XCI): which game (or games) it holds is read when it is unpacked, with the keys
+        game.card_dump = true;
         game.note = "Game card dump: unpacked for LayeredFS";
     } else if (head.size() >= 16 && std::memcmp(head.data(), "PFS0", 4) == 0) {
         const std::uint32_t n = Le32(head.data() + 4), strsize = Le32(head.data() + 8);
@@ -492,7 +521,11 @@ Game ReadNspGame(const std::string& card_path) {
         game.id = Hex16(game.title_id);
     }
     game.kind = 1; // (an NSP is a Switch game's: it runs in the compatibility mode)
-    game.title = PlainName(game.file);
+    // (of parts, "Game [id].nsp.001": the ending of the part first)
+    game.title = PlainName(parts.size() > 1 ? game.file.substr(0, game.file.rfind('.')) : game.file);
+    if (parts.size() > 1) {
+        game.note += " (" + std::to_string(parts.size()) + " parts)";
+    }
     if (game.note.empty()) {
         game.note = "NSP: unpacked for LayeredFS";
     }
@@ -500,6 +533,27 @@ Game ReadNspGame(const std::string& card_path) {
 }
 
 } // namespace
+
+std::uint64_t RomfsBytes(const std::string& card_path) {
+    struct stat st;
+    const std::string path = OnCard(card_path);
+    if (stat(path.c_str(), &st) != 0) {
+        return 0;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        return static_cast<std::uint64_t>(st.st_size);
+    }
+    std::uint64_t all = 0;
+    for (int k = 0; k < 64; ++k) {
+        char name[8];
+        std::snprintf(name, sizeof name, "/%02d", k);
+        if (stat((path + name).c_str(), &st) != 0) {
+            break;
+        }
+        all += static_cast<std::uint64_t>(st.st_size);
+    }
+    return all;
+}
 
 bool IsGameFolder(const std::string& card_path) {
     return (Exists(card_path + "/exefs/main") || Exists(card_path + "/exefs.nsp")) &&
@@ -546,6 +600,18 @@ bool RemoveGame(const Game& game) {
     }
     if (ok && !game.own_folder.empty()) {
         rmdir(OnCard(game.own_folder).c_str()); // (refused when anything else is in it: then it stays)
+    }
+    return ok;
+}
+
+bool RemoveWithParts(const std::string& card_path) {
+    std::vector<Nup::Part> parts = Nup::PartsOf(OnCard(card_path));
+    if (parts.empty()) {
+        return std::remove(OnCard(card_path).c_str()) == 0;
+    }
+    bool ok = true;
+    for (const Nup::Part& part : parts) {
+        ok = std::remove(part.path.c_str()) == 0 && ok;
     }
     return ok;
 }
@@ -662,7 +728,7 @@ std::vector<Game> ScanGames(const std::string& games_folder) {
         if (other.folder) {
             games.push_back(ReadFolderGame(other.path));
         } else {
-            nsps.push_back(ReadNspGame(other.path));
+            nsps.push_back(ReadNspGame(other.path, other.parts));
         }
     }
     for (Game& nsp : nsps) {

@@ -36,7 +36,7 @@ WiiFlow, and starts them.
 |---|---|
 | Console | A Switch 2 that runs **kaiHEN**. Follow kaiHEN's own pages to set it up. |
 | kaiHEN | **20261128.1 or later** to start games through LayeredFS. With an older kaiHEN, only NUP files start (with the game loader). |
-| SD card | Room for your games. **exFAT** is best: a game folder with a file of 4 GB or more needs it. |
+| SD card | Room for your games. **exFAT** is best. On FAT32, files of 4 GB or more are kept in parts (kaiHEN 20261201 or later; not tried on a FAT32 card yet). |
 | Games | Backups of games you own, made by yourself: NUP, NSP or XCI files, or game folders. |
 | Keys (for NSP and XCI only) | Your own console's keys, dumped by yourself (for example with Lockpick_RCM), at `/switch/prod.keys`. |
 

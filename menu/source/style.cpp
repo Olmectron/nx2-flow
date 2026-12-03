@@ -547,10 +547,25 @@ bool ParseStyle(const std::string& text, Style& out) {
                     const Reader l{ctx, v};
                     show = l.Bool("show", true);
                     y = static_cast<int>(l.Num("y", y));
-                    size = std::clamp(static_cast<int>(l.Num("size", size)), 10, 64);
+                    size = std::clamp(static_cast<int>(l.Num("size", size)), 10, 120);
                 }
                 JS_FreeValue(ctx, v);
             };
+            // (the title's and subtitle's place across, alignment, wrapping and colour)
+            for (const bool sub : {false, true}) {
+                JSValue v = t.Get(sub ? "subtitle" : "title");
+                if (JS_IsObject(v)) {
+                    const Reader l{ctx, v};
+                    (sub ? out.subtitle_x : out.title_x) = static_cast<int>(l.Num("x", -1));
+                    (sub ? out.subtitle_align : out.title_align) = l.Str("align", "center");
+                    (sub ? out.subtitle_color : out.title_color) = l.Color("color", 0u);
+                    if (!sub) {
+                        out.title_width = static_cast<int>(l.Num("width", 0));
+                        out.title_lines = std::clamp(static_cast<int>(l.Num("lines", 1)), 1, 4);
+                    }
+                }
+                JS_FreeValue(ctx, v);
+            }
             if (JSValue fol = t.Get("folder"); JS_IsBool(fol)) {
                 out.folder_title = JS_ToBool(ctx, fol) != 0;
             } else if (JS_IsObject(fol)) {
@@ -714,6 +729,8 @@ bool ParseStyle(const std::string& text, Style& out) {
                         b.action = br.Str("action");
                         b.x = static_cast<float>(br.Num("x", 0)), b.y = static_cast<float>(br.Num("y", 0));
                         b.size = static_cast<float>(br.Num("size", 64));
+                        b.w = static_cast<float>(br.Num("w", 0));
+                        b.h = static_cast<float>(br.Num("h", 0));
                         b.shape = br.Str("shape", "circle");
                         b.background = br.Color("background", b.background);
                         b.color = br.Color("color", b.color);
@@ -773,6 +790,13 @@ bool ParseStyle(const std::string& text, Style& out) {
             out.music = mr.Str("file");
             out.music_volume = std::clamp(static_cast<float>(mr.Num("volume", 0.7)), 0.0f, 1.0f);
             out.music_loop = mr.Bool("loop", true);
+            if (JSValue pg = mr.Get("perGame"); JS_IsBool(pg)) {
+                out.music_per_game = JS_ToBool(ctx, pg) ? "/nx2-flow/music" : "";
+                JS_FreeValue(ctx, pg);
+            } else {
+                JS_FreeValue(ctx, pg);
+                out.music_per_game = mr.Str("perGame");
+            }
             JS_FreeValue(ctx, mus);
         } else {
             JS_FreeValue(ctx, mus);

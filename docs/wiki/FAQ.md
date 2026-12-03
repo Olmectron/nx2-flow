@@ -31,7 +31,9 @@ has LayeredFS. With an older kaiHEN, only NUP files start, with the game loader.
 ### It says "The console's keys are needed".
 
 NSP and XCI files are opened with your own console's keys. Dump them yourself (for example with Lockpick_RCM) and put them
-at `/switch/prod.keys`. They are read on the console only.
+at `/switch/prod.keys`. The menu reads them on the console only. The [companion program](Companion-app)'s Unpack page can
+also use your own copy on the PC, and can send it to your own card or console (into `/switch/prod.keys`) when you press
+**Send**; it never sends it anywhere else.
 
 ### Why is my NUP (or NSP, XCI) file gone?
 
@@ -47,7 +49,7 @@ duplicates** lists them all, to delete at once. See [Settings](Settings#check-fo
 ### My card is FAT32 and the game is larger than 4 GB.
 
 - A NUP file can be kept in parts, and starts with the game loader. See [Installation](Installation#a-nup-file-in-parts-fat32).
-- A game folder for LayeredFS with a file of 4 GB or more needs an **exFAT** card.
+- On a **FAT32** card, a game folder's `romfs.bin` of 4 GB or more is written as a folder of parts (kaiHEN 20261201 or later; not tried on a FAT32 card yet). exFAT is best.
 
 ### How do I delete a game?
 

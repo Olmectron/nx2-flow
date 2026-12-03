@@ -54,6 +54,9 @@ of boxes or OBJ files).
   exists, and writes the files to `/nx2-flow/styles/<id>/`. The id comes from the folder (or zip) name, lower-cased, with
   anything other than letters, digits, `-` and `_` turned into `-`. Hidden files and `__MACOSX` are skipped. A
   `preview.png` (or `.jpg`, or `screenshot.*`) at the top of the folder is shown as the style's preview in the companion.
+- **One that someone shared:** on the companion's Styles page, **Shared by others** lists the styles at
+  [nx2-flow-styles](https://github.com/Olmectron/nx2-flow-styles) with their previews, and installs them the same way. See
+  [Shared styles](Companion-app#shared-styles).
 
 ![The companion's Styles page](images/companion-styles.png)
 
@@ -357,6 +360,7 @@ The actions:
 | `exit` | + | leave the menu | yes | yes | yes |
 | `views` | V | the next view | yes | yes | yes |
 | `dump` | D | back up a game card | yes | yes | yes |
+| `extraction` | | the extraction screen: unpack, cut in parts, join, delete game files | yes | yes | yes |
 | `page_prev`, `page_next` | ZL / ZR on the games | a page back or on: in an arranged style a page, elsewhere a jump of several games, as ZL / ZR | | | yes |
 | `prev`, `next` | | one game back or on (in an arranged style: a page, as `page_prev` / `page_next`) | | | yes |
 

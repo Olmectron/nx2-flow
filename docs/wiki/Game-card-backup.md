@@ -48,7 +48,7 @@ In the games folder (`/nx2-flow/games/` unless you picked another):
   enough room.
 - **Size of the XCI.** Only the card's data is copied, not the unused space after it.
 - **A file of 4 GB or more.** An XCI file of that size is made the way the console makes large files, also on a FAT32 card. A
-  LayeredFS folder whose game files are 4 GB or more needs an **exFAT** card.
+  LayeredFS folder whose game files are 4 GB or more gets its `romfs.bin` in parts on a FAT32 card (kaiHEN 20261201 or later; not tried on a FAT32 card yet).
 - **A card of several games.** The LayeredFS way takes the largest game of the card. To choose another, back it up as an XCI
   file instead: unpacking that file asks which game, and the file is kept so that you can unpack the others too.
 - **Taking the card out** while it copies stops the backup with an error. Don't do it.

@@ -56,7 +56,12 @@ std::mutex g_mutex;
 Progress g_progress;
 std::atomic<u64> g_done{0};
 std::atomic<bool> g_cancel{false};
+std::atomic<bool> g_romfs_always_parts{false};
 std::thread g_thread;
+
+/// A part of a romfs.bin written in parts: the most under 4 GB that is a whole number of any card's clusters, as Transfer's.
+constexpr std::uint64_t kRomfsPart = 0xFFFF0000ull;
+constexpr int kRomfsMostParts = 64; // (kaiHEN's own limit)
 
 void Stage(const std::string& text) {
     std::lock_guard lock{g_mutex};
@@ -101,7 +106,8 @@ void RemoveTree(const std::string& path) {
     rmdir(path.c_str());
 }
 
-/// A file being written, a block at a time.
+/// A file being written, a block at a time: one file, or (OpenParts) a folder of parts named 00, 01, ... each `part` bytes but
+/// the last, which is what kaiHEN reads as one romfs.bin.
 class Out {
 public:
     bool Open(const std::string& path) {
@@ -111,12 +117,41 @@ public:
         }
         return f != nullptr;
     }
-    bool Write(const void* data, std::size_t n) {
-        if (!f || std::fwrite(data, 1, n, f) != n) {
+    bool OpenParts(const std::string& folder, u64 part) {
+        if (mkdir(folder.c_str(), 0777) != 0) {
             return false;
         }
-        written += n;
-        g_done += n;
+        dir = folder;
+        part_size = part;
+        index = 0;
+        return OpenNext();
+    }
+    bool Write(const void* data, std::size_t n) {
+        if (!f) {
+            return false;
+        }
+        const u8* p = static_cast<const u8*>(data);
+        while (n) {
+            std::size_t take = n;
+            if (part_size) {
+                if (in_part == part_size) { // (this part is full: the next, only now that there is more to write)
+                    const bool closed = std::fclose(f) == 0;
+                    f = nullptr;
+                    if (!closed || !OpenNext()) {
+                        return false;
+                    }
+                }
+                take = static_cast<std::size_t>(std::min<u64>(n, part_size - in_part));
+            }
+            if (std::fwrite(p, 1, take, f) != take) {
+                return false;
+            }
+            in_part += take;
+            written += take;
+            g_done += take;
+            p += take;
+            n -= take;
+        }
         return true;
     }
     bool Zeros(u64 n) {
@@ -143,7 +178,20 @@ public:
     u64 written{};
 
 private:
+    bool OpenNext() {
+        if (index >= kRomfsMostParts) {
+            return false;
+        }
+        char name[16];
+        std::snprintf(name, sizeof name, "%02d", index++);
+        in_part = 0;
+        return Open(dir + "/" + name);
+    }
+
     std::FILE* f{};
+    std::string dir;
+    u64 part_size{}, in_part{};
+    int index{};
 };
 
 bool WriteSmall(const std::string& path, const void* data, std::size_t n) {
@@ -775,6 +823,25 @@ bool TakesSize(const std::string& folder, u64 size) {
     return ok;
 }
 
+/// Whether a romfs.bin of `size` is written in parts in `folder`: always when menu.cfg says so; else only when the card takes no
+/// file that large (one of the FAT32 kind, an image of 4 GB or more).
+bool RomfsInParts(const std::string& folder, u64 size) {
+    return g_romfs_always_parts || !TakesSize(folder, size);
+}
+
+/// romfs.bin written: one file, or a folder of parts (said in the progress).
+bool OpenRomfs(Out& out, const std::string& work, u64 size) {
+    if (!RomfsInParts(work, size)) {
+        return out.Open(work + "/romfs.bin");
+    }
+    {
+        std::lock_guard lock{g_mutex};
+        g_progress.romfs_parts = true;
+    }
+    Stage("The game's files, in parts of 4 GB (romfs.bin/00, 01...)");
+    return out.OpenParts(work + "/romfs.bin", kRomfsPart);
+}
+
 // ---------------------------------------------------------------------------------------------
 // A NUP container's game
 
@@ -878,11 +945,6 @@ void RunNup(std::vector<Nup::Part> parts, std::string into) {
             error = "the game's folder couldn't be made on the card";
         }
     }
-    if (ok && !TakesSize(work, plan.layout.size)) {
-        error = "the game's files are one file of " + std::to_string(plan.layout.size >> 20) + " MB, and this card takes no file of 4 GB "
-                "or more: it is FAT32. LayeredFS needs an exFAT card.";
-        ok = false;
-    }
     for (const auto& [name, k] : plan.modules) {
         if (!ok) {
             break;
@@ -903,7 +965,7 @@ void RunNup(std::vector<Nup::Part> parts, std::string into) {
     if (ok && !plan.files.empty()) {
         Stage("The game's files (" + std::to_string(plan.files.size()) + ")");
         Out out;
-        ok = out.Open(work + "/romfs.bin") && out.Write(plan.layout.head.data(), plan.layout.head.size());
+        ok = OpenRomfs(out, work, plan.layout.size) && out.Write(plan.layout.head.data(), plan.layout.head.size());
         u64 at = 0;
         for (const RomLayout::Piece& piece : plan.layout.order) {
             if (!ok) {
@@ -1587,6 +1649,10 @@ bool OpenNsp(const std::string& path, const Keys& keys, Nsp& nsp, std::string& e
             }
         }
         nsp.file.source = ReadCard;
+    } else if (std::vector<Nup::Part> parts = Nup::PartsOf(path); parts.size() > 1) {
+        // (in parts, "Game.nsp.001", "Game.nsp.002"...: read as the one file they were)
+        auto reader = std::make_shared<Nup::Reader>(std::move(parts));
+        nsp.file.source = [reader](u64 at, void* to, std::size_t n) { return reader->ReadAt(at, to, n); };
     } else {
         nsp.file.f = std::fopen(path.c_str(), "rb");
     }
@@ -1974,11 +2040,6 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
             error = "the game's folder couldn't be made on the card";
         }
     }
-    if (ok && romfs && !TakesSize(work, RomfsSize(*program, *romfs))) {
-        error = "the game's files are one file of " + std::to_string(RomfsSize(*program, *romfs) >> 20) + " MB, and this card takes no file of 4 GB or "
-                "more: it is FAT32. LayeredFS needs an exFAT card.";
-        ok = false;
-    }
     for (const auto& [name, e] : modules) {
         if (!ok) {
             break;
@@ -2001,7 +2062,7 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
     if (ok && romfs) {
         Stage("The game's files");
         Out out;
-        ok = out.Open(work + "/romfs.bin") && WriteNspRomfs(*program, *romfs, out, error) && out.Close();
+        ok = OpenRomfs(out, work, RomfsSize(*program, *romfs)) && WriteNspRomfs(*program, *romfs, out, error) && out.Close();
         if (!ok && error.empty()) {
             error = "romfs.bin couldn't be written (is the card full?)";
         }
@@ -2205,6 +2266,10 @@ void Clear() {
         }
         g_progress = Progress{};
     }
+}
+
+void SetRomfsAlwaysInParts(bool always) {
+    g_romfs_always_parts = always;
 }
 
 std::uint64_t FreeSpace(const std::string& path) {

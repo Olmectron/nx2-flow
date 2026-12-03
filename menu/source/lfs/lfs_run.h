@@ -64,6 +64,7 @@ typedef struct {
     int card_out;            // its game card isn't in
     int bits_unknown;        // a 32-bit game, and whether the title is 32-bit can't be read
     int bits;                // the title's: 32, 64, or 0 not read (through kaiHEN's fsp-ldr)
+    int standin_old;         // the stand-in module on the card is an earlier one: 1 it is; 2 and this game isn't started with it
     char services[400];      // the services the game uses that the title doesn't allow ("a, b"); empty: none, or not known
     int small;               // 1: the title's save is smaller than the game's; 2: the game's save size isn't known
     int note;                // how the game's save size is known: 0 its control data, 1 its saves on the card, 2 not at all

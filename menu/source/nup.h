@@ -69,6 +69,19 @@ int Entry(const std::string& dir, const std::string& name, bool is_folder, Found
 /// folder gets the same answer from Entry, so one of them is enough to ask about.
 bool NamelessPart(const std::string& name);
 
+/// An NSP file or a game card's dump kept in parts, by the same rules: "Game.nsp.001", "Game.xci.002", "Game.nsp.part1"
+/// (`dir` as the C library takes it). 0: no such name, or one with no other parts beside it; n: the first of n parts, `out`
+/// them; -1: a later part (listed with its first).
+int OtherEntry(const std::string& dir, const std::string& name, std::vector<Part>& out);
+
+/// The parts of the file a path names (a whole file, a first part, or a folder of nameless parts): in their order; a whole
+/// file is one part. Empty when the path is not there.
+std::vector<Part> PartsOf(const std::string& path);
+
+/// Where parts are joined into: the whole file's path their names tell ("Game.nup.001" -> "Game.nup", "Game.nu0" ->
+/// "Game.nup", the folder "Game" of nameless parts -> "Game/Game.nup"). Empty when it can't be told.
+std::string WholeName(const std::vector<Part>& parts);
+
 /// Reads what the menu shows of a container. False, with `error` in words, when the file
 /// isn't one or can't be read.
 bool Read(const std::string& path, Info& out, std::string& error);

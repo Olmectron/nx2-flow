@@ -247,6 +247,20 @@ The preview draws every style through its `layout.js`, as the GPU does.
    JSON and that the layout file exists, and writes everything to `/nx2-flow/styles/<id>/`. The id is the folder's (or
    zip's) name, lower-cased, with characters other than letters, digits, `-` and `_` turned into `-`.
 
+### 8. Share it
+
+The companion's **Share a style** (or the share button on an installed style) checks it, saves it as a `.zip` and opens the page
+of [nx2-flow-styles](https://github.com/Olmectron/nx2-flow-styles) to put it on, with your own GitHub account. What it checks:
+
+| what | limit |
+|---|---|
+| files | 200 |
+| one file | 8 MB |
+| the whole style | 24 MB |
+| file names | letters, digits, spaces, `-`, `_` and `.`; none begins or ends with a dot |
+| kinds of file | `.json`, `.js`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.wav`, `.obj`, `.mtl`, `.txt`, `.md` |
+| preview | required: `preview.png` or `preview.jpg` at the top of the folder |
+
 Don't put pictures, sounds or fonts in a style that you have no right to share.
 
 ## Common mistakes

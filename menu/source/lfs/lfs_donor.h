@@ -458,8 +458,15 @@ static int is_native(u64 d) { return (d >> 56) == 0x04 && !has(base01(d)); }  //
 // title: one went black at once, before any logo (its graphics go through nvdrv, which a native title's process is refused).
 // Not a compatibility-mode title either: in place of one (64-bit), its update for the newer console closed with an error as it
 // started (2026-11-29). (`prefer` is kept for the two passes the callers make for this kind.)
+// An experiment, off unless the empty file LFS_CROSS_FILE is on the card (delete it to go back): a 64-bit game of the earlier
+// console, or an enhanced edition, may run in place of a native title too. Such a title is offered after the others, so it is
+// taken only when chosen by hand ("In place of") or when nothing else fits. Not expected to work as it is: such a game's
+// graphics and sound go through services a native title's process is refused, which the stand-in never answers.
+#define LFS_CROSS_FILE "sdmc:/nx2-flow/experiment-edition-over-native"
+static int lfs_cross(void) { return exists(LFS_CROSS_FILE); }
 static int of_kind(int kind, u64 d, int prefer) {
     if (!srs_fits(d)) return 0;  // (a title known to keep less system memory for the process than the game needs: above)
+    if ((kind == 1 || (kind == 3 && !prefer)) && is_native(d) && lfs_cross()) return 1;
     if (kind == 1) return is_compat(d) && !is_32bit(d);
     if (kind == 4)
         return is_compat(d) && ((lfs_self && ((lfs_self ^ d) & ~0xFFFull) == 0) || (is_32bit(d) && (lfs_aspace < 0 || ((npdm_flags(d) >> 1) & 7) == lfs_aspace)) ||

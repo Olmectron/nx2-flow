@@ -135,6 +135,13 @@ def main():
     # (the previews walk through the styles from the first of the list, which is not the one the menu starts with)
     open(os.path.join(card, 'nx2-flow', 'menu.cfg'), 'w', newline='\n').write('style=Coverflow\n')
     open(os.path.join(games, 'not a container.nup'), 'wb').write(b'this is not a NUP container' * 8)
+    # an NSP in two parts (its ticket's name gives its title id) and a game card's dump, for the extraction screen
+    tik = b'0100f000000020000000000000000000.tik\0'
+    pfs0 = b'PFS0' + struct.pack('<III', 1, len(tik), 0) + struct.pack('<QQII', 0, 0x400, 0, 0) + tik
+    nsp = pfs0.ljust(0x3000, b'\0')
+    open(os.path.join(games, 'Island Racer [0100F00000002000].nsp.001'), 'wb').write(nsp[:0x2000])
+    open(os.path.join(games, 'Island Racer [0100F00000002000].nsp.002'), 'wb').write(nsp[0x2000:])
+    open(os.path.join(games, 'Card Collection.xci'), 'wb').write((b'\0' * 0x100 + b'HEAD').ljust(0x4000, b'\0'))
     # one game's folder, as after a few runs: two sets of mods, a log, a report
     folder = os.path.join(card, 'nx2-flow', f'{0x0400F00000001000:016x}')
     for d in ('save', 'mods', os.path.join('modsets', 'big textures'), os.path.join('modsets', 'night palette')):

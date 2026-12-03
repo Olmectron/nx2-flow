@@ -28,7 +28,14 @@ struct Progress {
     std::string stage;   // What it is doing, in words.
     std::string error;   // Why it stopped, when it did.
     std::string folder;  // The folder made (card path as the C library takes it), once it is whole.
+    bool romfs_parts{};  // Its romfs.bin was written as a folder of parts (romfs.bin/00, 01...).
 };
+
+/// How a game folder's romfs.bin is written: false (the default), as one file, unless the card takes no file of its size (a
+/// card of the FAT32 kind and an image of 4 GB or more): then as a folder of parts, romfs.bin/00, 01, ... of 4,294,901,760
+/// bytes each but the last, which kaiHEN (20261201 and later) reads as the one image. True: always in parts, whatever the
+/// card and the size (menu.cfg's "romfs_parts=always").
+void SetRomfsAlwaysInParts(bool always);
 
 /// A NUP container's game unpacked into `into` (as the C library takes it; it mustn't be there yet). False, with `error`,
 /// when it can't even begin.

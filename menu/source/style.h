@@ -110,6 +110,7 @@ struct Style {
     struct Button {
         std::string action;         // settings, transfer, style, options, start_settings, flip, exit, play
         float x{}, y{}, size{64};   // (its middle)
+        float w{}, h{};             // (its own width and height; 0: size)
         std::string shape{"circle"}; // circle, rounded, square
         u32 background{0xFFFFFFFFu}, color{0xFF505050u};
         std::string icon;           // one of the menu's (gear, power, link, info, shelf, flip, check, search, refresh, back), or
@@ -130,6 +131,10 @@ struct Style {
     bool start_hint{};           // ("A Start" at the bottom right)
     u32 outline_color{};   // (0: the accent's)
     int title_y{-126}, title_size{28}, subtitle_y{-100}, subtitle_size{17}; // (from the bottom when negative)
+    // (where across, and how: x -1 is the middle; align left, center, right; width wraps it, lines at most; 0 colours: the theme's)
+    int title_x{-1}, title_width{0}, title_lines{1}, subtitle_x{-1};
+    std::string title_align{"center"}, subtitle_align{"center"};
+    u32 title_color{}, subtitle_color{};
     bool show_pills{true}, show_corners{true};
     bool focus_sides{};
     std::string key_x{"start_settings"}, key_y{"options"}; // (what X and Y do on the shelf: any button's action)
@@ -140,6 +145,7 @@ struct Style {
     float sounds_volume{1.0f};
     std::string music;
     float music_volume{0.7f};
+    std::string music_per_game;  // (a folder: <its title id>.wav or <its name>.wav there, the selected game's own music)
     bool music_loop{true};
     std::string cursor_file;
     std::string cursor_shape;    // (with no picture: hand, or the menu's arrow)

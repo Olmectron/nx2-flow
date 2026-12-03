@@ -243,6 +243,95 @@ int Entry(const std::string& dir, const std::string& name, bool is_folder, Found
     return n;
 }
 
+namespace {
+
+bool EndsWithNoCase(const std::string& s, const char* end) {
+    const std::size_t n = std::strlen(end);
+    if (s.size() < n) {
+        return false;
+    }
+    for (std::size_t k = 0; k < n; ++k) {
+        const char a = s[s.size() - n + k];
+        if ((a >= 'A' && a <= 'Z' ? a + 32 : a) != end[k]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+int OtherEntry(const std::string& dir, const std::string& name, std::vector<Part>& out) {
+    out.clear();
+    NupPartName as;
+    if (!nup_part_name(name.c_str(), &as) || (as.kind != NUP_PART_NUMBER && as.kind != NUP_PART_WORD)) {
+        return 0;
+    }
+    const std::string stem = as.stem;
+    if (!EndsWithNoCase(stem, ".nsp") && !EndsWithNoCase(stem, ".xci")) {
+        return 0;
+    }
+    char path[NUP_PARTS_PATH];
+    if (!nup__join(path, sizeof path, dir.c_str(), name.c_str())) {
+        return 0;
+    }
+    std::lock_guard lock{g_parts_mutex};
+    int later = 0;
+    const int n = nup_parts_find_(path, g_parts, NUP_PARTS_MAX, &later);
+    if (later) {
+        return -1;
+    }
+    if (n < 2) {
+        return 0;
+    }
+    for (int k = 0; k < n; ++k) {
+        out.push_back({g_parts[k].path, g_parts[k].size});
+    }
+    return n;
+}
+
+std::vector<Part> PartsOf(const std::string& path) {
+    std::vector<Part> out;
+    std::lock_guard lock{g_parts_mutex};
+    const int n = nup_parts_find(path.c_str(), g_parts, NUP_PARTS_MAX);
+    for (int k = 0; k < n; ++k) {
+        out.push_back({g_parts[k].path, g_parts[k].size});
+    }
+    return out;
+}
+
+std::string WholeName(const std::vector<Part>& parts) {
+    if (parts.size() < 2) {
+        return parts.empty() ? std::string{} : parts[0].path;
+    }
+    const std::string& first = parts[0].path;
+    const std::size_t slash = first.rfind('/');
+    if (slash == std::string::npos) {
+        return {};
+    }
+    const std::string folder = first.substr(0, slash), file = first.substr(slash + 1);
+    NupPartName as;
+    if (!nup_part_name(file.c_str(), &as)) {
+        return {};
+    }
+    switch (as.kind) {
+    case NUP_PART_NUMBER:
+    case NUP_PART_WORD:
+    case NUP_PART_LETTERS:
+        return folder + "/" + as.stem;
+    case NUP_PART_NUX:
+    case NUP_PART_MID:
+    case NUP_PART_MIDWORD:
+        return folder + "/" + as.stem + ".nup";
+    case NUP_PART_BARE: {
+        const std::string name = folder.substr(folder.find_last_of("/:") + 1);
+        return name.empty() ? std::string{} : folder + "/" + name + (EndsWithNoCase(name, ".nup") ? "" : ".nup");
+    }
+    default:
+        return {};
+    }
+}
+
 bool NamelessPart(const std::string& name) {
     NupPartName as;
     return nup_part_name(name.c_str(), &as) != 0 && as.kind == NUP_PART_BARE;

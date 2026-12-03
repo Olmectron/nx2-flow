@@ -508,7 +508,18 @@ static int game_services_missing(u64 donor, char *out, size_t size) {
 // then never written, so its size doesn't matter: no title is left out for a small save, nothing is warned of, and no
 // enlarging is offered. Not for the game in its own place (no module there; nothing is warned of there either).
 static int card_saves_planned(void) {
-    return G->sdsaves && G->standin && standin_fits(G->kind) && G->saves && G->saves[0] && exists(STANDIN_NSO) && hen_serves_npdm();
+    if (!G->sdsaves || !G->standin || !standin_fits(G->kind) || !G->saves || !G->saves[0]) return 0;
+    const int is = standin_file(STANDIN_NSO);  // (an earlier one that can't serve them: they are swapped with the title's)
+    return is > 0 && (is & STANDIN_SAVES) && hen_serves_npdm();
+}
+// Whether the module on the card is an earlier one, for a start that would put it in: 1 it is (a game of the earlier console
+// runs with it all the same), 2 it is and the game is a native one, which it closes as it starts: not started with it.
+static int standin_old(u64 donor) {
+    char ex[300];
+    snprintf(ex, sizeof ex, "%s/exefs", G->home);
+    if (!G->standin || !standin_fits(G->kind) || is_self(donor) || !is_dir(ex)) return 0;  // (not put in)
+    const int is = standin_file(STANDIN_NSO);
+    return is <= 0 || (is & STANDIN_NATIVE) ? 0 : G->kind == 2 ? 2 : 1;
 }
 static int save_note;
 static void need_none_on_card(void) {
@@ -1148,6 +1159,7 @@ int lfs_preview(const LfsGame *g, LfsPreview *o) {
     }
     game_services_missing(donor, o->services, sizeof o->services);
     o->note = save_note;
+    o->standin_old = standin_old(donor);
     small_donor = 0;
     if (!o->self || self_slot()) {
         u64 sz = 0, jn = 0;
@@ -1205,6 +1217,14 @@ int lfs_launch(const LfsGame *g, char *msg, size_t size) {
     char dname[256] = {0};
     name_of(donor, dname, sizeof dname);
     if (!dname[0]) snprintf(dname, sizeof dname, "the title %016llx", (unsigned long long)donor);
+    if (standin_old(donor) == 2) {
+        say("the service stand-in on the card (" STANDIN_NSO ") is an earlier one, which closes a native game as it starts: not started\n");
+        snprintf(msg, size, "The service stand-in on the card (/nx2-flow/standin.nso) is an earlier one, which closes a Switch 2 game as it "
+                 "starts. Copy the standin.nso of this version's zip over it (it isn't part of nx2-flow.nro), or set Service stand-in to "
+                 "Off for this game. Nothing was moved.");
+        nsExit();
+        goto end;
+    }
     // a 32-bit game in place of a title whose kind can't be read (chosen by hand): asked twice before (nx2-layered's), since in
     // place of a 64-bit title the console closes the game with an error as it starts
     if (g->kind == 4 && !is_self(donor) && !is_32bit(donor) && !(lfs_bits_swap && !bits_unknown(donor)) && !g->bits_ok) {

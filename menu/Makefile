@@ -17,9 +17,9 @@ $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/de
 endif
 
 TARGET   := nx2-flow
-VERSION  := 0.6.4
+VERSION  := 0.6.5
 OUT      := out
-SOURCES  := app covers diagnostics images library nup transfer nup_health extract main_switch gpu style sound
+SOURCES  := app covers diagnostics images library nup transfer nup_health extract main_switch gpu style sound parts
 # The rules for a NUP file kept in parts are the game loader's own header: one place for both.
 PARTS    := ../loader/runtime
 HEADERS  := $(wildcard source/*.h) $(PARTS)/nupparts.h $(PARTS)/nup_title.h $(PARTS)/lz4b.h
@@ -74,7 +74,7 @@ $(OUT)/zstd/%.o: $(ZSTD)/%.c
 HOSTCXX  ?= g++
 PYTHON   ?= python
 
-.PHONY: all clean preview nettest partstest nacptest copytest savetest diagtest healthtest lz4btest font
+.PHONY: all clean preview nettest partstest splittest nacptest copytest savetest diagtest healthtest lz4btest font
 all: $(OUT)/$(TARGET).nro
 
 $(OUT):
@@ -86,13 +86,14 @@ $(OUT)/%.o: source/%.cpp $(HEADERS) | $(OUT)
 $(OUT)/$(TARGET).elf: $(OBJECTS)
 	$(CXX) $(LDFLAGS) $^ $(LIBPATHS) $(LIBS) -o $@
 
-$(OUT)/$(TARGET).nacp: | $(OUT)
+# (made again when the version here changes: the homebrew menu shows it)
+$(OUT)/$(TARGET).nacp: Makefile | $(OUT)
 	$(TOOLS)/nacptool --create "nx2-flow" "Olmectron" "$(VERSION)" $@
 
 $(OUT)/$(TARGET).nro: $(OUT)/$(TARGET).elf $(OUT)/$(TARGET).nacp icon.jpg
 	$(TOOLS)/elf2nro $< $@ --nacp=$(OUT)/$(TARGET).nacp --icon=icon.jpg
 
-PREVIEW_SOURCES := preview/main.cpp source/app.cpp source/covers.cpp source/diagnostics.cpp source/images.cpp source/library.cpp source/nup.cpp source/nup_health.cpp source/style.cpp source/sound.cpp
+PREVIEW_SOURCES := preview/main.cpp source/app.cpp source/covers.cpp source/diagnostics.cpp source/images.cpp source/library.cpp source/nup.cpp source/nup_health.cpp source/style.cpp source/sound.cpp source/parts.cpp
 HOSTCC   ?= gcc
 PREVIEW_QJS := $(foreach q,$(QJS_C),$(OUT)/preview/qjs/$(q).o)
 
@@ -119,6 +120,13 @@ nettest:
 partstest:
 	mkdir -p $(OUT)/preview
 	$(HOSTCXX) -std=gnu++20 -O2 -Wall -Isource -I$(PARTS) preview/parts_test.cpp source/library.cpp source/nup.cpp source/images.cpp -o $(OUT)/preview/parts_test$(EXE)
+
+# Cutting a file in parts and joining them (source/parts.cpp), whole and cut short, with parts of a few bytes.
+splittest:
+	rm -rf $(OUT)/preview/split
+	mkdir -p $(OUT)/preview/split
+	$(HOSTCXX) -std=gnu++20 -O2 -Wall -pthread -Isource -I$(PARTS) preview/split_test.cpp source/parts.cpp source/nup.cpp source/images.cpp -o $(OUT)/preview/split_test$(EXE)
+	$(OUT)/preview/split_test$(EXE) $(OUT)/preview/split
 
 # Host unit tests for NACP parsing (format 0 uncompressed and FW 21.0.0+ format 1 DEFLATE).
 nacptest:

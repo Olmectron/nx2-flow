@@ -1,4 +1,4 @@
-// From nx2-layered (MIT; layered/lfs_core.h of its development, fa4fb29+), shared with it: changes made here go there too, and
+// From nx2-layered (MIT; layered/lfs_core.h of its development, b8d0584), shared with it: changes made here go there too, and
 // back. nx2-flow's one change: swap_out_dir, swap_out with the slot's folder given whole (nx2-flow keeps a game's saves in its
 // own folder).
 //
@@ -532,6 +532,44 @@ static const char *standin_allowed(const char *allowed, const char *game, char *
     return out;
 }
 
+// What a stand-in module is, told from its file: STANDIN_KNOWN, one this can put in (a plain NSO with the services' mark);
+// STANDIN_NATIVE, it loads in a native game too (its code's first word is the older modules' branch: a newer game's rtld takes
+// any other for the newer form, and a module with it closed such a game as it loaded, until nx2-flow 0.6.3 and nx2-layered
+// 0.3.2); STANDIN_SAVES, it can serve the saves from the card. 0: not one this knows. crc: the file's CRC-32, to tell it by.
+enum { STANDIN_KNOWN = 1, STANDIN_NATIVE = 2, STANDIN_SAVES = 4 };
+static int standin_look(const u8 *m, size_t size, u32 *crc) {
+    u32 c = 0xFFFFFFFFu;
+    for (size_t k = 0; k < size; k++) {
+        c ^= m[k];
+        for (int b = 0; b < 8; b++) c = c >> 1 ^ ((c & 1) ? 0xEDB88320u : 0);
+    }
+    *crc = ~c;
+    if (size < 0x100 || memcmp(m, "NSO0", 4)) return 0;
+    int is = 0;
+    for (size_t k = 0; k + 16 + 8 + 192 * 8 <= size && !(is & STANDIN_KNOWN); k++)
+        if (!memcmp(m + k, "NX2STANDIN-SAC1", 16)) is |= STANDIN_KNOWN;
+    for (size_t k = 0; k + 16 + 0x200 + 8 <= size && !(is & STANDIN_SAVES); k++)
+        if (!memcmp(m + k, "NX2STANDIN-SAV1", 16)) is |= STANDIN_SAVES;
+    if (!(is & STANDIN_KNOWN)) return 0;
+    u32 flags, text, word;
+    memcpy(&flags, m + 0xC, 4), memcpy(&text, m + 0x10, 4);
+    if (!(flags & 1) && text >= 0x100 && text <= size - 4) {
+        memcpy(&word, m + text, 4);
+        if (word == 0x14000002u) is |= STANDIN_NATIVE;
+    }
+    return is;
+}
+// The same for the module on the card; -1 when there is none.
+static int standin_file(const char *nso) {
+    static u8 m[0x10000];
+    u32 crc;
+    FILE *f = fopen(nso, "rb");
+    if (!f) return -1;
+    const size_t size = fread(m, 1, sizeof m, f);
+    fclose(f);
+    return size == sizeof m ? 0 : standin_look(m, size, &crc);
+}
+
 // The stand-in module (the kaiHEN fork's standin/; nso: its file on the card): when the console refuses the game a service
 // the title doesn't allow, it gives the game a session that answers with nothing instead of the refusal that closes it. Put in
 // the highest subsdk slot the game has a stub for (kaiHEN gives it the next free slot), that stub set aside as <slot>.stub.nx2,
@@ -560,6 +598,11 @@ static int standin_in(const char *at, const char *nso, const char *allowed, cons
         say("the service stand-in on the card isn't one this knows (an older or compressed file): not put in\n");
         return 0;
     }
+    u32 crc;  // (of the file as it is on the card, before anything is written into it)
+    const int is = standin_look(m, size, &crc);
+    say("the service stand-in on the card: %u bytes, crc32 %08x, %s%s\n", (unsigned)size, (unsigned)crc,
+        is & STANDIN_NATIVE ? "one that loads in native games too" : "AN EARLIER ONE, which closes a native game as it starts",
+        is & STANDIN_SAVES ? "" : "; it can't serve the saves from the card");
     // (the saves' folder, after its own mark: 0x200 bytes, the path as kaiHEN takes it, without "sdmc:")
     int serves = 0;
     static const char saves_magic[16] = "NX2STANDIN-SAV1";

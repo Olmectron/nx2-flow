@@ -251,7 +251,7 @@ inline void BlitQuad(Canvas& c, const Image& img, const Quad& q, float u0, float
 // ---------------------------------------------------------------------------------------------
 // Icons, drawn from primitives so they scale and need no assets.
 
-enum class Icon { Gear, Power, Search, Flip, Shelf, Info, Refresh, Back, Warning, Check, Link, Left, Right, Mail, Play, User };
+enum class Icon { Gear, Power, Search, Flip, Shelf, Info, Refresh, Back, Warning, Check, Link, Left, Right, Mail, Play, User, More };
 
 inline void DrawIcon(Canvas& c, Icon icon, float cx, float cy, float size, u32 color) {
     const float r = size / 2;
@@ -325,6 +325,11 @@ inline void DrawIcon(Canvas& c, Icon icon, float cx, float cy, float size, u32 c
         StrokeLine(c, cx + s * r * 0.40f, cy, cx - s * r * 0.30f, cy + r * 0.70f, w * 1.4f, color);
         break;
     }
+    case Icon::More:
+        for (int i = -1; i <= 1; ++i) {
+            FillDisc(c, cx + i * r * 0.62f, cy, w * 1.15f, color);
+        }
+        break;
     case Icon::Mail:
         StrokeLine(c, cx - r * 0.85f, cy - r * 0.55f, cx + r * 0.85f, cy - r * 0.55f, w, color);
         StrokeLine(c, cx + r * 0.85f, cy - r * 0.55f, cx + r * 0.85f, cy + r * 0.55f, w, color);

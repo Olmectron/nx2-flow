@@ -2991,4 +2991,244 @@ function layout(ctx) {
   return out;
 }
 )NX2STYLE"},
+    {"front",
+     R"NX2STYLE({
+  "folders": false,
+  "name": "Front",
+  "author": "nx2-flow",
+  "description": "A row of small square tiles at the top, the chosen one large with its name beside it; its own picture fills the screen, its name large at the bottom with a wide Play button: in the manner of a well-known console's home screen of 2020.",
+  "endless": false,
+  "navigation": {
+    "type": "line"
+  },
+  "theme": "dark",
+  "colors": {
+    "background": "#0B0D12",
+    "text": "#FFFFFF",
+    "textDim": "#C9CDD6",
+    "accent": "#FFFFFF",
+    "surface": "#1C2029",
+    "surfaceHi": "#2A303C",
+    "badge": "#3A4150",
+    "line": "#3A4150",
+    "hintBar": "#151820"
+  },
+  "background": [
+    {
+      "type": "gradient",
+      "top": "#10131A",
+      "bottom": "#07080C",
+      "from": 0,
+      "to": 1
+    },
+    {
+      "type": "selected",
+      "fit": "cover",
+      "fallback": "cover",
+      "alpha": 1
+    },
+    {
+      "type": "gradient",
+      "top": "#000000B0",
+      "bottom": "#00000040",
+      "from": 0,
+      "to": 0.42
+    },
+    {
+      "type": "gradient",
+      "top": "#00000040",
+      "bottom": "#000000C8",
+      "from": 0.42,
+      "to": 1
+    }
+  ],
+  "cover": {
+    "reflection": false,
+    "float": false,
+    "case": false,
+    "outline": "#FFFFFF"
+  },
+  "text": {
+    "header": false,
+    "host": false,
+    "counter": false,
+    "battery": false,
+    "title": {
+      "show": true,
+      "x": 115,
+      "y": 452,
+      "size": 46,
+      "align": "left",
+      "width": 560,
+      "lines": 2,
+      "color": "#F2F3F5"
+    },
+    "subtitle": false,
+    "texts": [
+      {
+        "text": "Games",
+        "x": 60,
+        "y": 52,
+        "size": 26,
+        "color": "#FFFFFF"
+      },
+      {
+        "text": "Media",
+        "x": 192,
+        "y": 52,
+        "size": 26,
+        "color": "#9AA0AC"
+      },
+      {
+        "text": "{time12} {ampm}",
+        "x": 1222,
+        "y": 54,
+        "size": 28,
+        "color": "#F2F3F5",
+        "align": "right"
+      },
+      {
+        "text": "{count} games",
+        "x": 140,
+        "y": 703,
+        "size": 17,
+        "color": "#C9CDD6"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "box",
+      "x": 115,
+      "y": 655,
+      "w": 300,
+      "h": 80,
+      "radius": 12,
+      "top": "#1C202ACC",
+      "bottom": "#14171ECC"
+    }
+  ],
+  "buttons": {
+    "pills": false,
+    "corners": false,
+    "x": "start_settings",
+    "y": "options",
+    "items": [
+      {
+        "action": "views",
+        "x": 70,
+        "y": 120,
+        "size": 70,
+        "shape": "rounded",
+        "background": "#1C2029E6",
+        "color": "#3D8BF2",
+        "icon": "shelf",
+        "shadow": false
+      },
+      {
+        "action": "views",
+        "x": 862,
+        "y": 42,
+        "size": 46,
+        "background": "#00000000",
+        "color": "#F2F3F5",
+        "icon": "search",
+        "shadow": false
+      },
+      {
+        "action": "settings",
+        "x": 930,
+        "y": 42,
+        "size": 46,
+        "background": "#00000000",
+        "color": "#F2F3F5",
+        "icon": "gear",
+        "shadow": false
+      },
+      {
+        "action": "shelf",
+        "x": 998,
+        "y": 42,
+        "size": 44,
+        "shape": "rounded",
+        "background": "#F2F3F5",
+        "color": "#20242C",
+        "icon": "user",
+        "shadow": false
+      },
+      {
+        "action": "exit",
+        "x": 1060,
+        "y": 42,
+        "size": 40,
+        "background": "#00000000",
+        "color": "#9AA0AC",
+        "icon": "power",
+        "shadow": false
+      },
+      {
+        "action": "play",
+        "x": 227,
+        "y": 588,
+        "size": 48,
+        "w": 224,
+        "h": 48,
+        "shape": "circle",
+        "background": "#FFFFFF2E",
+        "color": "#FFFFFF",
+        "text": "Play",
+        "textSize": 22,
+        "shadow": false
+      },
+      {
+        "action": "options",
+        "x": 372,
+        "y": 588,
+        "size": 48,
+        "shape": "circle",
+        "background": "#FFFFFF2E",
+        "color": "#FFFFFF",
+        "icon": "more",
+        "shadow": false
+      }
+    ]
+  },
+  "music": {
+    "perGame": true,
+    "volume": 0.6
+  },
+  "cursor": {
+    "shape": "arrow"
+  }
+}
+)NX2STYLE",
+     R"NX2STYLE(// Front (nx2-flow's own style): A row of small square tiles at the top, the chosen one large with its name beside it; its own picture fills the screen, its name large at the bottom with a wide Play button: in the manner of a well-known console's home screen of 2020.
+
+// Front: the chosen game always at the left of the row, large, its name beside it; the rest small after it; the ones before it
+// gone to the left. (Its picture, its name, its buttons: style.json.)
+function layout(ctx) {
+  var out = [];
+  var left = 115, top = 84, big = 112, small = 70, gap = 10, step = small + 8;
+  for (var i = 0; i < ctx.count; i++) {
+    var d = i - ctx.position;
+    if (d < -1.2) continue;
+    var t = Math.max(0, Math.min(1, Math.abs(d)));      // (0 the chosen one, 1 a small one)
+    var size = big + (small - big) * t;
+    var x;
+    if (d <= 0) x = left + big / 2 + d * (big + gap);    // (going off to the left)
+    else if (d < 1) x = left + big / 2 + d * (big / 2 + gap + small / 2);
+    else x = left + big + gap + small / 2 + (d - 1) * step;
+    if (x > ctx.screenWidth + small) continue;
+    var sel = i === ctx.selected;
+    var item = { place: i, x: x, y: top + size / 2, h: size, aspect: 1, depth: 0, plain: true, radius: 0.09, art: 'icon',
+                 crop: true, reflect: false, outline: sel && t < 0.3, shade: d < 0 ? Math.min(0.8, -d) : 0, z: sel ? 10 : 0 };
+    if (sel && t < 0.5) {
+      // (its name beside it, under the small ones)
+      item.label = { dx: big / 2 + 14, dy: big / 2 - 20, size: 21, align: 'left', sub: false, width: 760 };
+    }
+    out.push(item);
+  }
+  return out;
+}
+)NX2STYLE"},
 };

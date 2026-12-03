@@ -65,5 +65,7 @@ void Start(const Tuning& tuning);
 /// Stops (a transfer under way is cut) and waits for the thread.
 void Stop();
 State Look();
+/// The card's kind as PING tells it, after the version: "exfat" or "fat32" ("fs=exfat"); empty: not told.
+void SetCardKind(const std::string& fs);
 
 } // namespace Transfer

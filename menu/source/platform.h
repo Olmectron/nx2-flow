@@ -57,6 +57,7 @@ struct LayeredPreview {
     std::string services;   // the services the game uses that the title doesn't allow; empty: none, or not known
     int small{};            // 1 the title's save is smaller than the game's; 2 the game's size isn't known
     int note{};             // the game's size: 0 from its control data, 1 from its saves on the card, 2 not known
+    int standin_old{};  // The stand-in module on the card is an earlier one: 1 it is; 2 and this game isn't started with it.
     std::uint64_t save{}, journal{}, need{}, need_journal{};
     std::string why;
 };

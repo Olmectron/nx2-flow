@@ -66,6 +66,7 @@ struct Game {
     std::uint64_t save_size{};    // A user's save, and its journal, as the game asks (its control data); 0 when not known.
     std::uint64_t journal_size{};
     std::string update;           // Nsp: its update's NSP beside it (a path of the card), when there is one.
+    bool card_dump{};             // Nsp: a game card's dump (XCI), not an NSP.
     // Folder: the same game's NUP, NSP or game card's dump, also on the card (listed with it, not by itself): to be deleted
     // when the user says so, or (a NUP) run by the game loader where LayeredFS can't be used.
     std::vector<Game> dups;
@@ -105,6 +106,9 @@ struct Game {
 
 /// Whether a folder is a game folder: its program (exefs/main, or exefs.nsp) and its files (romfs.bin, or romfs/).
 bool IsGameFolder(const std::string& card_path);
+/// The size of a game folder's romfs.bin (a path of the card): one file, or a folder of parts (romfs.bin/00, 01, ..., as kaiHEN
+/// reads them: up to the first that isn't there). 0 when there is none.
+std::uint64_t RomfsBytes(const std::string& card_path);
 
 /// A game folder's name for a game: its title made fit for a folder of the card, or `fallback` when nothing of it is left.
 std::string FolderNameFor(const std::string& title, const std::string& fallback);
@@ -127,6 +131,8 @@ std::vector<Game> ScanHomebrew();
 /// game if nothing else is left in it. Its saved data and settings stay. False when a file
 /// couldn't be deleted.
 bool RemoveGame(const Game& game);
+/// A file deleted, with its later parts when it is the first of a file in parts ("Game.nsp.001": .002, .003...).
+bool RemoveWithParts(const std::string& card_path);
 
 /// Decodes a game's icon if it hasn't been yet (from kCache/<id>.jpg). At most `budget` a call.
 void LoadIcon(Game& game, int& budget);

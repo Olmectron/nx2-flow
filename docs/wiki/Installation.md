@@ -7,11 +7,11 @@
 - **kaiHEN 20261128.1 or later** to start games through LayeredFS (the default way). With an older kaiHEN, or with its
   LayeredFS turned off, only NUP files start, with the game loader. The menu says so when it opens.
 - **An SD card** with room for your games. A game can take several GB.
-  - **exFAT** is best. A game folder for LayeredFS that has a file of 4 GB or more (its `romfs.bin`) needs exFAT.
+  - **exFAT** is best. On FAT32, a game folder's `romfs.bin` of 4 GB or more is written as a folder of parts (kaiHEN 20261201 or later; not tried on a FAT32 card yet).
   - On **FAT32**, a NUP file of 4 GB or more can be kept in parts (see below). It then starts with the game loader only.
 - **Backups of games you own**, made by yourself.
 - **For NSP and XCI files only:** your own console's keys, dumped by yourself (for example with Lockpick_RCM), at
-  `/switch/prod.keys`. They are read on the console only.
+  `/switch/prod.keys`. The menu reads them on the console only; the companion program can also use your own copy on the PC.
 
 ## Put it on the card
 

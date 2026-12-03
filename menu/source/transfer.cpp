@@ -542,6 +542,9 @@ struct PartsOut {
 
 // ----------------------------------------------------------------------------------- commands
 
+std::mutex g_fs_mutex;
+std::string g_fs; // (the card's kind, told by the menu)
+
 bool DoPing(int fd) {
     u64 free_bytes = 0, total_bytes = 0;
     struct statvfs info {};
@@ -549,8 +552,14 @@ bool DoPing(int fd) {
         free_bytes = static_cast<u64>(info.f_bavail) * info.f_frsize;
         total_bytes = static_cast<u64>(info.f_blocks) * info.f_frsize;
     }
+    std::string fs;
+    {
+        std::lock_guard lock{g_fs_mutex};
+        fs = g_fs;
+    }
     char text[128];
-    const int length = std::snprintf(text, sizeof text, "%s %s switch2", Flow::kName, Flow::kVersion);
+    // ("nx2-flow 0.6.4 switch2", and the card's kind when it is known: " fs=exfat" or " fs=fat32")
+    const int length = std::snprintf(text, sizeof text, "%s %s switch2%s%s", Flow::kName, Flow::kVersion, fs.empty() ? "" : " fs=", fs.c_str());
     const u8 size[2] = {static_cast<u8>(length), static_cast<u8>(length >> 8)};
     return SendStatus(fd, 0) && SendU64(fd, free_bytes) && SendU64(fd, total_bytes) && SendAll(fd, size, 2) &&
            SendAll(fd, text, static_cast<std::size_t>(length));
@@ -1122,6 +1131,11 @@ State Look() {
     s.current = g_current;
     s.lines = g_lines;
     return s;
+}
+
+void SetCardKind(const std::string& fs) {
+    std::lock_guard lock{g_fs_mutex};
+    g_fs = fs;
 }
 
 } // namespace Transfer

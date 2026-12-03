@@ -1,0 +1,209 @@
+{
+  "folders": false,
+  "name": "Front",
+  "author": "nx2-flow",
+  "description": "A row of small square tiles at the top, the chosen one large with its name beside it; its own picture fills the screen, its name large at the bottom with a wide Play button: in the manner of a well-known console's home screen of 2020.",
+  "endless": false,
+  "navigation": {
+    "type": "line"
+  },
+  "theme": "dark",
+  "colors": {
+    "background": "#0B0D12",
+    "text": "#FFFFFF",
+    "textDim": "#C9CDD6",
+    "accent": "#FFFFFF",
+    "surface": "#1C2029",
+    "surfaceHi": "#2A303C",
+    "badge": "#3A4150",
+    "line": "#3A4150",
+    "hintBar": "#151820"
+  },
+  "background": [
+    {
+      "type": "gradient",
+      "top": "#10131A",
+      "bottom": "#07080C",
+      "from": 0,
+      "to": 1
+    },
+    {
+      "type": "selected",
+      "fit": "cover",
+      "fallback": "cover",
+      "alpha": 1
+    },
+    {
+      "type": "gradient",
+      "top": "#000000B0",
+      "bottom": "#00000040",
+      "from": 0,
+      "to": 0.42
+    },
+    {
+      "type": "gradient",
+      "top": "#00000040",
+      "bottom": "#000000C8",
+      "from": 0.42,
+      "to": 1
+    }
+  ],
+  "cover": {
+    "reflection": false,
+    "float": false,
+    "case": false,
+    "outline": "#FFFFFF"
+  },
+  "text": {
+    "header": false,
+    "host": false,
+    "counter": false,
+    "battery": false,
+    "title": {
+      "show": true,
+      "x": 115,
+      "y": 452,
+      "size": 46,
+      "align": "left",
+      "width": 560,
+      "lines": 2,
+      "color": "#F2F3F5"
+    },
+    "subtitle": false,
+    "texts": [
+      {
+        "text": "Games",
+        "x": 60,
+        "y": 52,
+        "size": 26,
+        "color": "#FFFFFF"
+      },
+      {
+        "text": "Media",
+        "x": 192,
+        "y": 52,
+        "size": 26,
+        "color": "#9AA0AC"
+      },
+      {
+        "text": "{time12} {ampm}",
+        "x": 1222,
+        "y": 54,
+        "size": 28,
+        "color": "#F2F3F5",
+        "align": "right"
+      },
+      {
+        "text": "{count} games",
+        "x": 140,
+        "y": 703,
+        "size": 17,
+        "color": "#C9CDD6"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "box",
+      "x": 115,
+      "y": 655,
+      "w": 300,
+      "h": 80,
+      "radius": 12,
+      "top": "#1C202ACC",
+      "bottom": "#14171ECC"
+    }
+  ],
+  "buttons": {
+    "pills": false,
+    "corners": false,
+    "x": "start_settings",
+    "y": "options",
+    "items": [
+      {
+        "action": "views",
+        "x": 70,
+        "y": 120,
+        "size": 70,
+        "shape": "rounded",
+        "background": "#1C2029E6",
+        "color": "#3D8BF2",
+        "icon": "shelf",
+        "shadow": false
+      },
+      {
+        "action": "views",
+        "x": 862,
+        "y": 42,
+        "size": 46,
+        "background": "#00000000",
+        "color": "#F2F3F5",
+        "icon": "search",
+        "shadow": false
+      },
+      {
+        "action": "settings",
+        "x": 930,
+        "y": 42,
+        "size": 46,
+        "background": "#00000000",
+        "color": "#F2F3F5",
+        "icon": "gear",
+        "shadow": false
+      },
+      {
+        "action": "shelf",
+        "x": 998,
+        "y": 42,
+        "size": 44,
+        "shape": "rounded",
+        "background": "#F2F3F5",
+        "color": "#20242C",
+        "icon": "user",
+        "shadow": false
+      },
+      {
+        "action": "exit",
+        "x": 1060,
+        "y": 42,
+        "size": 40,
+        "background": "#00000000",
+        "color": "#9AA0AC",
+        "icon": "power",
+        "shadow": false
+      },
+      {
+        "action": "play",
+        "x": 227,
+        "y": 588,
+        "size": 48,
+        "w": 224,
+        "h": 48,
+        "shape": "circle",
+        "background": "#FFFFFF2E",
+        "color": "#FFFFFF",
+        "text": "Play",
+        "textSize": 22,
+        "shadow": false
+      },
+      {
+        "action": "options",
+        "x": 372,
+        "y": 588,
+        "size": 48,
+        "shape": "circle",
+        "background": "#FFFFFF2E",
+        "color": "#FFFFFF",
+        "icon": "more",
+        "shadow": false
+      }
+    ]
+  },
+  "music": {
+    "perGame": true,
+    "volume": 0.6
+  },
+  "cursor": {
+    "shape": "arrow"
+  }
+}

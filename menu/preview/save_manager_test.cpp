@@ -194,7 +194,7 @@ void TestCollisionOrder() {
     const Flow::Game game = MakeGame("0100aaaaaaaah000");
     // backups made in the same second get -2, -3 … ; the list must stay newest-first past -9
     const std::string stamp = "20260101-000000";
-    for (const std::string name : {stamp, stamp + "-2", stamp + "-9", stamp + "-10", stamp + "-11"}) {
+    for (const std::string& name : {stamp, stamp + "-2", stamp + "-9", stamp + "-10", stamp + "-11"}) {
         Check(WriteText(Flow::BackupsFolder(game) + "/" + name + "/save.dat", "X"), "seed folder " + name);
         Check(WriteText(Flow::BackupsFolder(game) + "/" + name + ".meta", "slot=default\nwhen=" + stamp + "\n"), "seed note " + name);
     }
@@ -370,6 +370,21 @@ void TestPutBackTheSavesFromBefore() {
     (void)old_dir;
 }
 
+void TestRecoveryAfterDeletingLastBackup() {
+    const Flow::Game game = MakeGame("0100aaaaaaaaan000");
+    const std::string slot = Flow::SlotFolder(game, "");
+    std::string name, error;
+    Check(WriteText(slot + "/save.dat", "BACKUP"), "seed the backup data");
+    Check(Flow::MakeBackup(game, "", slot, name, error), "back up the slot");
+    Check(WriteText(slot + "/save.dat", "CURRENT"), "seed newer data in the slot");
+    Check(Flow::RestoreBackup(game, name, slot, error), "restore the only backup");
+    Check(Flow::DeleteBackup(game, name), "delete the only backup");
+    Check(Flow::ListBackups(game).empty(), "no backups are left");
+    Check(Flow::ListAsides(game, slot).size() == 1, "the previous save is still available");
+    Check(Flow::RestoreAside(game, slot, error), "recover the previous save without a backup");
+    Check(ReadText(slot + "/save.dat") == "CURRENT", "recovery restores the previous save bytes");
+}
+
 } // namespace
 
 int main() {
@@ -394,6 +409,7 @@ int main() {
     TestRecoverSlot();
     TestNoteCannotNameAFolderOutside();
     TestPutBackTheSavesFromBefore();
+    TestRecoveryAfterDeletingLastBackup();
 
     Flow::RemoveFolder("");
     rmdir(dir);
