@@ -805,6 +805,9 @@ Request App::UpdateInner(const Input& in, float dt) {
     case Mode::Saves:
         UpdateSaves(in);
         break;
+    case Mode::Backups:
+        UpdateBackups(in);
+        break;
     case Mode::Settings:
         UpdateSettings(in);
         break;
@@ -2446,6 +2449,43 @@ Request App::UpdateAsk(const Input& in) {
             saves_cursor = std::min(saves_cursor, static_cast<int>(save_slots.size()) - 1);
         }
         break;
+    case Ask::RestoreBackup:
+        if (game) {
+            const std::string slot = BackupSlot(*game, ask_name);
+            if (slot.empty()) {
+                Notice("This backup doesn't say which slot it is from: it can't be put back", true);
+                break;
+            }
+            const std::string to = SlotDir(*game, slot);
+            std::string error;
+            if (RestoreBackup(*game, ask_name, to, error)) {
+                Notice("The backup " + ask_name + " was put back");
+            } else {
+                Notice("The backup couldn't be put back: " + error, true);
+            }
+        }
+        break;
+    case Ask::DeleteBackup:
+        if (game) {
+            if (DeleteBackup(*game, ask_name)) {
+                Notice("The backup " + ask_name + " was deleted");
+            } else {
+                Notice("The backup couldn't be deleted", true);
+            }
+            LookAtBackups();
+        }
+        break;
+    case Ask::RestoreAside:
+        if (game) {
+            std::string error;
+            if (RestoreAside(*game, SlotDir(*game, SlotInUse()), error)) {
+                Notice("The saves from before are back in \"" + SlotInUse() + "\"");
+            } else {
+                Notice("The saves from before couldn't be put back: " + error, true);
+            }
+            LookAtBackups();
+        }
+        break;
     case Ask::MakeSlot:
         MakeSlot(ask_name, ask_copy);
         break;
@@ -3521,6 +3561,106 @@ void App::UpdateSaves(const Input& in) {
                         "Delete", "Keep it", true);
         }
     }
+    if (in.y) {
+        OpenBackups();
+    }
+}
+
+void App::LookAtBackups() {
+    backups_cursor = 0;
+    backup_slots.clear();
+    backup_times.clear();
+    if (const Game* game = Selected()) {
+        backup_list = ListBackups(*game);
+        // (each sidecar read once here rather than on every frame the screen is drawn)
+        for (const std::string& backup : backup_list) {
+            backup_slots.push_back(BackupSlot(*game, backup));
+            backup_times.push_back(BackupWhen(*game, backup));
+        }
+    } else {
+        backup_list.clear();
+    }
+}
+
+void App::OpenBackups() {
+    const Game* game = Selected();
+    if (!game) {
+        return;
+    }
+    // (a restore cut off last time left the slot's own saves in the restore area: put them back before they are needed)
+    RecoverSlot(*game, SlotDir(*game, SlotInUse()));
+    LookAtBackups();
+    mode = Mode::Backups;
+}
+
+void App::UpdateBackups(const Input& in) {
+    Game* game = Selected();
+    if (!game) {
+        mode = Mode::Saves;
+        return;
+    }
+    const std::string slot = SlotInUse();
+    const std::string folder = SlotDir(*game, slot);
+    // (the copies of the slot's saves that earlier restores set aside: the last row, under the backups)
+    const int n = static_cast<int>(backup_list.size());
+    const bool aside_row = !ListAsides(*game, folder).empty();
+    const int rows = n + (aside_row ? 1 : 0);
+    if (in.b) {
+        LookAtSlots(); // (a restore may have brought a slot back: the slots list is read once more)
+        saves_cursor = std::min(saves_cursor, static_cast<int>(save_slots.size()) - 1);
+        mode = Mode::Saves;
+        return;
+    }
+    if (in.up && backups_cursor > 0) {
+        --backups_cursor;
+    }
+    if (in.down && backups_cursor < rows - 1) {
+        ++backups_cursor;
+    }
+    if (in.y) {
+        // (a new backup of the slot in use, beside the ones it has)
+        std::string name, error;
+        if (MakeBackup(*game, slot, folder, name, error)) {
+            Notice("Backed up \"" + slot + "\" as " + name);
+        } else {
+            Notice(error.empty() ? "The backup couldn't be made" : "The backup couldn't be made: " + error, true);
+        }
+        LookAtBackups();
+        return;
+    }
+    if (backups_cursor >= rows) {
+        return;
+    }
+    if (backups_cursor == n) {
+        // (the newest of the copies set aside, back in the slot)
+        if (in.a) {
+            PutQuestion(Ask::RestoreAside, "Put back the saves from before?",
+                        "What was saved in \"" + slot + "\" before the last restore is put back, and what is in the slot now is kept "
+                        "beside it in " + BackupsFolder(*game) + "/.restore/ (nothing is deleted).",
+                        "Put them back", "Back", true);
+        }
+        return;
+    }
+    const std::string& backup = backup_list[backups_cursor];
+    const std::string& from = backup_slots[backups_cursor];
+    if (in.a) {
+        if (from.empty()) {
+            Notice("This backup doesn't say which slot it is from: it can't be put back", true);
+            return;
+        }
+        PutQuestion(Ask::RestoreBackup, "Put back " + backup + "?",
+                    "Everything saved in \"" + from + "\" now is kept aside on the card (in " + BackupsFolder(*game) +
+                        "/.restore/), and this backup's saves take its place. If it isn't the right one, the saves from before can be put "
+                        "back from there.",
+                    "Put it back", "Back", true);
+        ask_name = backup;
+    }
+    if (in.x) {
+        PutQuestion(Ask::DeleteBackup, "Delete the backup " + backup + "?",
+                    "The backup is deleted from the card. It can't be brought back. The slot's saves are not touched.",
+                    "Delete it", "Back", true);
+        ask_name = backup;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3913,6 +4053,9 @@ void App::Draw(Canvas& c) {
             break;
         case Mode::Saves:
             DrawSaves(c);
+            break;
+        case Mode::Backups:
+            DrawBackups(c);
             break;
         case Mode::Settings:
             DrawSettings(c);
@@ -5504,7 +5647,8 @@ App::SoundState App::SoundNow() const {
     s.focus = focus_action + "@" + std::to_string(static_cast<int>(focus_cx)) + "," + std::to_string(static_cast<int>(focus_cy));
     s.focus_on = focus_buttons;
     s.cursors = styles_cursor + 7L * views_cursor + 31L * place_cursor + 131L * sheet_cursor + 521L * advanced_cursor + 2053L * saves_cursor +
-                8209L * settings_cursor + 32771L * picker_cursor + 131101L * pick_cursor + 524309L * dup_cursor;
+                8209L * settings_cursor + 32771L * picker_cursor + 131101L * pick_cursor + 524309L * dup_cursor +
+                2097169L * backups_cursor;
     return s;
 }
 
@@ -6291,10 +6435,53 @@ void App::DrawSaves(Canvas& c) {
     }
     font.Draw(c, x + 34, y + h - 24, "The slot in use is the one the game reads and writes the next time it runs.", 16, kColTextDim);
     if (saves_cursor < static_cast<int>(save_slots.size())) {
-        DrawHints(c, {{"A", "Use this slot"}, {"X", "Delete"}, {"B", "Back"}});
+        DrawHints(c, {{"A", "Use this slot"}, {"X", "Delete"}, {"Y", "Backups"}, {"B", "Back"}});
     } else {
         DrawHints(c, {{"A", "Make it"}, {"B", "Back"}});
     }
+}
+
+void App::DrawBackups(Canvas& c) {
+    const Game* game = Selected();
+    if (!game) {
+        return;
+    }
+    Dim(c);
+    const int W = c.Width();
+    const int w = 860, x = (W - w) / 2, y = 40, h = 590;
+    c.FillRoundRect(x, y, w, h, 16, kColBg);
+    DrawGameHead(c, x, y, w, *game, "Backups");
+    const std::string said = backup_list.empty() ? "No backup yet."
+                                                 : Count(backup_list.size(), "backup", "backups") + " on the card";
+    font.Draw(c, x + 28, y + 96, font.Truncate(said, 16, w - 56), 16, kColTextDim);
+    std::vector<Row> rows;
+    for (std::size_t k = 0; k < backup_list.size(); ++k) {
+        const std::string& from = backup_slots[k];
+        Row row;
+        row.label = backup_list[k];
+        row.value = from.empty() ? std::string{} : "from " + from;
+        row.help = backup_times[k] + (from.empty() ? "" : "   (" + from + ")");
+        rows.push_back(std::move(row));
+    }
+    const std::string slot = SlotInUse();
+    if (!ListAsides(*game, SlotDir(*game, slot)).empty()) {
+        Row row;
+        row.label = "The saves from before";
+        row.value = "in \"" + slot + "\"";
+        row.help = "What was saved in \"" + slot + "\" before the last restore, kept in " + BackupsFolder(*game) +
+                   "/.restore/. A puts the newest of them back in the slot; what is in the slot then is kept beside the others.";
+        rows.push_back(std::move(row));
+    }
+    const int rows_y = y + 96 + 26;
+    if (!rows.empty()) {
+        DrawRows(c, x + 28, rows_y, w - 56, rows, backups_cursor, kSavesVisible);
+        const int shown = std::min(static_cast<int>(rows.size()), kSavesVisible);
+        if (backups_cursor < static_cast<int>(rows.size())) {
+            DrawHelp(c, x + 34, rows_y + shown * (kRowH + kRowGap) + 12, w - 68, rows[backups_cursor].help);
+        }
+    }
+    font.Draw(c, x + 34, y + h - 24, "A backup is a copy of the slot's saves on the card; the slot itself is untouched.", 16, kColTextDim);
+    DrawHints(c, {{"Y", "Back up now"}, {"A", "Put one back"}, {"X", "Delete"}, {"B", "Back"}});
 }
 
 void App::DrawSettings(Canvas& c) {

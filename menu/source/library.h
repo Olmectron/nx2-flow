@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <ctime>
 #include <map>
 #include <string>
 #include <vector>
@@ -160,6 +161,48 @@ std::string SlotFolder(const Game& game, const std::string& slot);
 /// A name as a slot may have it: letters, digits, spaces, "-", "_" and ".", at most 32 of
 /// them, and not "default". Empty when nothing usable is left of what was typed.
 std::string CleanSlotName(const std::string& typed);
+
+// ---------------------------------------------------------------- save manager (backups of a slot)
+//
+// A backup is a folder under <game folder>/save-backups, named by the UTC time it was made, with a sidecar
+// <name>.meta that says which slot it came from (so a restore knows where to put it back). Each file is copied through
+// CopyFolder's atomic staging, and the sidecar is written last: a backup with no sidecar (a copy cut short) is not
+// offered. A restore keeps the slot's own saves in the game's restore area (<game folder>/save-backups/.restore, off
+// the slots' folders so they never show up as one), under a free name if one is there already; they are never deleted,
+// and RecoverSlot puts them back if a cut-off restore left the slot gone.
+
+/// Where a game's backups are: <game folder>/save-backups.
+std::string BackupsFolder(const Game& game);
+/// A backup folder's UTC name for a time: "YYYYMMDD-HHMMSS".
+std::string BackupStamp(std::time_t when);
+/// A game's backups, newest first (their names sort by time).
+std::vector<std::string> ListBackups(const Game& game);
+/// The slot a backup came from ("default" for the console's own save), "" when it can't be told.
+std::string BackupSlot(const Game& game, const std::string& backup);
+/// The UTC time a backup was made, "" when it can't be told.
+std::string BackupWhen(const Game& game, const std::string& backup);
+/// The saved data in `from_folder` (a slot's, as the caller locates it: the game loader's save or LayeredFS's) copied
+/// into a new backup, noted with `slot`; `name` gets the backup's folder name. False, with why, when the folder isn't
+/// there or a file couldn't be read or written.
+bool MakeBackup(const Game& game, const std::string& slot, const std::string& from_folder, std::string& name,
+                std::string& error);
+/// A backup copied back over `to_folder` (the slot's current data, as the caller locates it). The slot's own saves are
+/// kept in the game's restore area so a wrong choice can be undone. False, with why, when the backup isn't there or a
+/// file couldn't be read or written.
+bool RestoreBackup(const Game& game, const std::string& backup, const std::string& to_folder, std::string& error);
+/// A backup folder and its sidecar, deleted.
+bool DeleteBackup(const Game& game, const std::string& backup);
+/// The copies of `folder`'s saves that earlier restores set aside (RestoreBackup), newest first: their names in the
+/// game's restore area, as many as there are, for as long as they are kept.
+std::vector<std::string> ListAsides(const Game& game, const std::string& folder);
+/// The newest of the copies that earlier restores set aside of `folder`'s saves, put back in `folder`; what was in the
+/// slot is set aside in its turn, so nothing is deleted. When a restore was cut off and the slot is gone, this is what
+/// puts its own saves back. False, with why, when there is no such copy or a file couldn't be read or written.
+bool RestoreAside(const Game& game, const std::string& folder, std::string& error);
+/// A restore that was cut off leaves a slot's own saves in the game's restore area; this puts them back when the slot
+/// itself is gone, and says whether the slot is there afterwards. Safe to call any time (it does nothing when the slot
+/// is there).
+bool RecoverSlot(const Game& game, const std::string& folder);
 
 /// A folder and everything in it, copied file-by-file via a `.tmp` staging file that is
 /// flushed, closed and renamed into place so an interrupted or failed write never leaves a
