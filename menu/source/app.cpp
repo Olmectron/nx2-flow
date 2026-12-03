@@ -2083,6 +2083,17 @@ Request App::UpdateAsk(const Input& in) {
             LookAtBackups();
         }
         break;
+    case Ask::RestoreAside:
+        if (game) {
+            std::string error;
+            if (RestoreAside(*game, SlotDir(*game, SlotInUse()), error)) {
+                Notice("The saves from before are back in \"" + SlotInUse() + "\"");
+            } else {
+                Notice("The saves from before couldn't be put back: " + error, true);
+            }
+            LookAtBackups();
+        }
+        break;
     case Ask::MakeSlot:
         MakeSlot(ask_name, ask_copy);
         break;
@@ -3168,7 +3179,10 @@ void App::UpdateBackups(const Input& in) {
     }
     const std::string slot = SlotInUse();
     const std::string folder = SlotDir(*game, slot);
+    // (the copies of the slot's saves that earlier restores set aside: the last row, under the backups)
     const int n = static_cast<int>(backup_list.size());
+    const bool aside_row = n > 0 && !ListAsides(*game, folder).empty();
+    const int rows = n + (aside_row ? 1 : 0);
     if (in.b) {
         LookAtSlots(); // (a restore may have brought a slot back: the slots list is read once more)
         saves_cursor = std::min(saves_cursor, static_cast<int>(save_slots.size()) - 1);
@@ -3178,7 +3192,7 @@ void App::UpdateBackups(const Input& in) {
     if (in.up && backups_cursor > 0) {
         --backups_cursor;
     }
-    if (in.down && backups_cursor < n - 1) {
+    if (in.down && backups_cursor < rows - 1) {
         ++backups_cursor;
     }
     if (in.y) {
@@ -3192,7 +3206,17 @@ void App::UpdateBackups(const Input& in) {
         LookAtBackups();
         return;
     }
-    if (backups_cursor >= n) {
+    if (backups_cursor >= rows) {
+        return;
+    }
+    if (backups_cursor == n) {
+        // (the newest of the copies set aside, back in the slot)
+        if (in.a) {
+            PutQuestion(Ask::RestoreAside, "Put back the saves from before?",
+                        "What was saved in \"" + slot + "\" before the last restore is put back, and what is in the slot now is kept "
+                        "beside it in " + BackupsFolder(*game) + "/.restore/ (nothing is deleted).",
+                        "Put them back", "Back", true);
+        }
         return;
     }
     const std::string& backup = backup_list[backups_cursor];
@@ -5932,6 +5956,15 @@ void App::DrawBackups(Canvas& c) {
         row.label = backup_list[k];
         row.value = from.empty() ? std::string{} : "from " + from;
         row.help = backup_times[k] + (from.empty() ? "" : "   (" + from + ")");
+        rows.push_back(std::move(row));
+    }
+    const std::string slot = SlotInUse();
+    if (!backup_list.empty() && !ListAsides(*game, SlotDir(*game, slot)).empty()) {
+        Row row;
+        row.label = "The saves from before";
+        row.value = "in \"" + slot + "\"";
+        row.help = "What was saved in \"" + slot + "\" before the last restore, kept in " + BackupsFolder(*game) +
+                   "/.restore/. A puts the newest of them back in the slot; what is in the slot then is kept beside the others.";
         rows.push_back(std::move(row));
     }
     const int rows_y = y + 96 + 26;

@@ -186,6 +186,13 @@ bool MakeBackup(const Game& game, const std::string& slot, const std::string& fr
 bool RestoreBackup(const Game& game, const std::string& backup, const std::string& to_folder, std::string& error);
 /// A backup folder and its sidecar, deleted.
 bool DeleteBackup(const Game& game, const std::string& backup);
+/// The copies of `folder`'s saves that earlier restores set aside (RestoreBackup), newest first: their names in the
+/// game's restore area, as many as there are, for as long as they are kept.
+std::vector<std::string> ListAsides(const Game& game, const std::string& folder);
+/// The newest of the copies that earlier restores set aside of `folder`'s saves, put back in `folder`; what was in the
+/// slot is set aside in its turn, so nothing is deleted. When a restore was cut off and the slot is gone, this is what
+/// puts its own saves back. False, with why, when there is no such copy or a file couldn't be read or written.
+bool RestoreAside(const Game& game, const std::string& folder, std::string& error);
 /// A restore that was cut off leaves a slot's own saves in the game's restore area; this puts them back when the slot
 /// itself is gone, and says whether the slot is there afterwards. Safe to call any time (it does nothing when the slot
 /// is there).

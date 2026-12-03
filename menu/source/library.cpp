@@ -1238,6 +1238,148 @@ bool RecoverSlot(const Game& game, const std::string& folder) {
     return true;
 }
 
+namespace {
+
+// Whether `folder` is one of this game's own slots of saved data, as the menu locates them: the game loader's (`save`,
+// `saves/<name>`) or LayeredFS's (`lfs-save`, `lfs-saves/<name>`, nx2-layered's `save-lfs`, `save-lfs-<name>`). A restore
+// moves the folder it is given aside and puts a copy in its place, so it is only ever done to a folder that is one of these:
+// the folder comes from what a backup's note says, and a note that names anything else (a path that climbs out of the
+// game's folder with `..`, or another game's) must not have a folder moved aside for it.
+bool IsSlotFolder(const Game& game, const std::string& folder) {
+    if (folder.empty() || folder.find('\\') != std::string::npos || folder.find("//") != std::string::npos ||
+        folder.back() == '/') {
+        return false;
+    }
+    // (a `..` or `.` part reaches outside the folder it is meant to be under, or is a name no slot has)
+    for (std::size_t at = 0; at < folder.size();) {
+        const std::size_t end = folder.find('/', at);
+        const std::string part = folder.substr(at, end == std::string::npos ? end : end - at);
+        if (part == "." || part == "..") {
+            return false;
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        at = end + 1;
+    }
+    // (`root` alone, or `root/<name>` with the one name a slot has: no '/' in it)
+    const auto under = [](const std::string& rest, const std::string& root, bool named) {
+        if (rest == root) {
+            return !named;
+        }
+        const std::string head = root + "/";
+        return rest.size() > head.size() && rest.compare(0, head.size(), head) == 0 &&
+               rest.find('/', head.size()) == std::string::npos;
+    };
+    const std::string own = game.Folder();
+    if (folder.compare(0, own.size() + 1, own + "/") == 0) {
+        const std::string rest = folder.substr(own.size() + 1);
+        if (under(rest, "save", false) || under(rest, "saves", true) || under(rest, "lfs-save", false) ||
+            under(rest, "lfs-saves", true)) {
+            return true;
+        }
+    }
+    // (nx2-layered's own folder of a game: its slots are beside its files, save-lfs and save-lfs-<name>)
+    if (game.Nx2Layered() && folder.compare(0, game.path.size() + 1, game.path + "/") == 0) {
+        const std::string rest = folder.substr(game.path.size() + 1);
+        return rest == "save-lfs" ||
+               (rest.size() > 9 && rest.compare(0, 9, "save-lfs-") == 0 && rest.find('/') == std::string::npos);
+    }
+    return false;
+}
+
+} // namespace
+
+std::vector<std::string> ListAsides(const Game& game, const std::string& folder) {
+    std::vector<std::string> out;
+    const std::string tag = SlotTag(folder);
+    const std::string head = tag + ".old";
+    std::vector<std::string> files;
+    for (const std::string& name : ListFolders(RestoreArea(game), &files)) {
+        // (a set-aside copy of this slot's saves: <tag>.old, then <tag>.old-2, <tag>.old-3 ... as they were made; a
+        // `.pending` is a copy a restore was cut off with, `.new` one that couldn't be put in place: not listed)
+        if (name.compare(0, head.size(), head) != 0) {
+            continue;
+        }
+        const std::string number = name.substr(head.size());
+        if (number.empty() ||
+            (number[0] == '-' && number.size() > 1 && number.find_first_not_of("0123456789", 1) == std::string::npos)) {
+            out.push_back(name);
+        }
+    }
+    // (the newest first: the higher number was made later)
+    std::sort(out.begin(), out.end(), [&](const std::string& a, const std::string& b) {
+        const auto n = [&](const std::string& name) {
+            return name.size() > head.size() ? std::atoi(name.c_str() + head.size() + 1) : 1;
+        };
+        return n(a) > n(b);
+    });
+    return out;
+}
+
+bool RestoreAside(const Game& game, const std::string& folder, std::string& error) {
+    if (!IsSlotFolder(game, folder)) {
+        error = "that isn't one of this game's slots of saved data";
+        return false;
+    }
+    const std::string base = RestoreArea(game) + "/" + SlotTag(folder);
+    const std::string staging = base + ".new";
+    const std::string pending = base + ".pending";
+    // (a restore cut off between moving the slot aside and putting a copy in its place: the slot is gone and its own saves
+    // wait as `.pending`. Putting them back is the recovery itself.)
+    if (!IsFolder(folder) && IsFolder(pending)) {
+        const std::size_t slash = folder.rfind('/');
+        if (slash != std::string::npos) {
+            MakeFolders(folder.substr(0, slash));
+        }
+        if (rename(OnCard(pending).c_str(), OnCard(folder).c_str()) != 0) {
+            error = "the slot's saves couldn't be put back";
+            return false;
+        }
+        return true;
+    }
+    const std::vector<std::string> asides = ListAsides(game, folder);
+    if (asides.empty()) {
+        error = "there are no saves from before to put back";
+        return false;
+    }
+    RemoveFolder(staging); // (an earlier copy that couldn't be put in place)
+    if (IsFolder(staging)) {
+        error = "an earlier copy couldn't be cleared";
+        return false;
+    }
+    // (a leftover `.pending` with the slot there: an earlier restore got its copy in but was cut off before it set the
+    // slot's own saves aside; keep them as a `.old` rather than overwrite them)
+    if (IsFolder(pending) && IsFolder(folder)) {
+        rename(OnCard(pending).c_str(), OnCard(FreeAside(base + ".old")).c_str());
+    }
+    // (the newest copy is put back. It stays where it is, so what is in the slot now is kept beside it in its turn: nothing
+    // is deleted here either)
+    if (!CopyFolder(RestoreArea(game) + "/" + asides.front(), staging, error)) {
+        RemoveFolder(staging);
+        return false;
+    }
+    const bool had_old = IsFolder(folder);
+    if (had_old && rename(OnCard(folder).c_str(), OnCard(pending).c_str()) != 0) {
+        RemoveFolder(staging);
+        error = "the slot's current data couldn't be moved aside";
+        return false;
+    }
+    if (rename(OnCard(staging).c_str(), OnCard(folder).c_str()) != 0) {
+        if (had_old) {
+            rename(OnCard(pending).c_str(), OnCard(folder).c_str());
+        }
+        RemoveFolder(staging);
+        error = "the saves from before couldn't be put in place";
+        return false;
+    }
+    if (had_old) {
+        rename(OnCard(pending).c_str(), OnCard(FreeAside(base + ".old")).c_str());
+    }
+    return true;
+}
+
+
 bool RestoreBackup(const Game& game, const std::string& backup, const std::string& to_folder, std::string& error) {
     if (backup.empty() || backup[0] == '.' || backup.find('/') != std::string::npos) {
         error = "that isn't a backup";
@@ -1254,6 +1396,10 @@ bool RestoreBackup(const Game& game, const std::string& backup, const std::strin
     }
     if (to_folder.empty()) {
         error = "the backup doesn't say which slot it is from";
+        return false;
+    }
+    if (!IsSlotFolder(game, to_folder)) {
+        error = "the backup's note doesn't name one of this game's slots: it can't be put back";
         return false;
     }
     const std::string to = to_folder;

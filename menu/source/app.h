@@ -89,7 +89,7 @@ private:
     /// A question put to the user over whatever is on screen, and what a yes does (and X, when it has a third answer).
     enum class Ask { None, OpenAdvanced, DeleteSlot, MakeSlot, LeaveTransfer, LaunchWarning, Unpack, SmallSave, StopUnpack, Told, CardOut,
                      Enlarge, UseLoaderSaves, DeleteDups, DeleteMarked, DeleteMarkedSure, Bits, BitsSure, Services, Dump, Exit, ProgressOff,
-                     LeftGame, RestoreBackup, DeleteBackup };
+                     LeftGame, RestoreBackup, DeleteBackup, RestoreAside };
 
     struct Row {
         std::string label;

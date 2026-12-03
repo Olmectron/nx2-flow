@@ -282,6 +282,94 @@ void TestRecoverSlot() {
     Check(ReadText(slot + "/save.dat") == "PLAYER_SAVES", "RecoverSlot leaves an intact slot alone");
 }
 
+void TestNoteCannotNameAFolderOutside() {
+    const Flow::Game game = MakeGame("0100aaaaaaaaal000");
+    const std::string slot = Flow::SlotFolder(game, "");
+    Check(WriteText(slot + "/save.dat", "LIVE"), "seed the slot's saves");
+    std::string name, error;
+    Check(Flow::MakeBackup(game, "", slot, name, error), "MakeBackup: " + error);
+    // A note written by something else names a folder outside the game's own slots. The menu builds the folder to put the
+    // backup back in from what the note says, so a restore must refuse such a path instead of moving that folder aside
+    // and putting the backup in its place.
+    const std::string said = "../../../../elsewhere";
+    const std::string outside = Flow::SlotFolder(game, said);
+    Check(WriteText(outside + "/keep.dat", "SOMETHING ELSE"), "seed a folder outside the game's slots");
+    Check(WriteText(Flow::BackupsFolder(game) + "/" + name + ".meta", "slot=" + said + "\nwhen=" + name + "\n"),
+          "a note that names a folder outside the game");
+    Check(Flow::BackupSlot(game, name) == said, "the note's slot is read as it is written");
+    Check(!Flow::RestoreBackup(game, name, outside, error), "RestoreBackup refuses a folder outside the game's slots");
+    Check(!error.empty(), "and says why");
+    Check(ReadText(outside + "/keep.dat") == "SOMETHING ELSE", "the folder outside the game is left as it was");
+    Check(!PathExists(outside + "/save.dat"), "the backup wasn't put in its place");
+    Check(RestoreAreaDirs(game).empty(), "nothing was moved into the restore area");
+    // The same with ".." as the whole slot's name, at its end, and in its middle.
+    Check(!Flow::RestoreBackup(game, name, Flow::SlotFolder(game, ".."), error), "RestoreBackup refuses a slot named ..");
+    Check(!Flow::RestoreBackup(game, name, Flow::SlotFolder(game, "slot/.."), error), "RestoreBackup refuses a slot that ends in ..");
+    Check(!Flow::RestoreBackup(game, name, Flow::SlotFolder(game, "a/../b"), error), "RestoreBackup refuses a slot with .. in it");
+    Check(ReadText(outside + "/keep.dat") == "SOMETHING ELSE", "the folder outside the game is still as it was");
+    // A slot's own folder is still restored.
+    Check(WriteText(Flow::BackupsFolder(game) + "/" + name + ".meta", "slot=default\nwhen=" + name + "\n"), "the note names the default slot again");
+    Check(Flow::RestoreBackup(game, name, slot, error), "RestoreBackup of the slot itself: " + error);
+    Check(ReadText(slot + "/save.dat") == "LIVE", "the slot holds the backup");
+}
+
+void TestPutBackTheSavesFromBefore() {
+    const Flow::Game game = MakeGame("0100aaaaaaaaam000");
+    const std::string slot = Flow::SlotFolder(game, "");
+    std::string name, error;
+    Check(!Flow::RestoreAside(game, slot, error), "RestoreAside with nothing set aside fails");
+    Check(!error.empty(), "and says why");
+    Check(Flow::ListAsides(game, slot).empty(), "no copy of earlier saves is listed");
+
+    Check(WriteText(slot + "/save.dat", "ORIGINAL"), "seed the slot's saves");
+    Check(Flow::MakeBackup(game, "", slot, name, error), "MakeBackup: " + error);
+    Check(WriteText(slot + "/save.dat", "CHANGED"), "the game saved over them since");
+    Check(Flow::RestoreBackup(game, name, slot, error), "restore the backup: " + error);
+    Check(ReadText(slot + "/save.dat") == "ORIGINAL", "the backup is in place");
+    {
+        const std::vector<std::string> asides = Flow::ListAsides(game, slot);
+        Check(asides.size() == 1, "one copy of the saves from before is kept aside");
+    }
+    // It isn't the right one: the saves from before go back, and the backup's own are kept aside in their turn.
+    Check(Flow::RestoreAside(game, slot, error), "RestoreAside puts the saves from before back: " + error);
+    Check(ReadText(slot + "/save.dat") == "CHANGED", "the slot holds the saves from before the restore again");
+    Check(AsideHolds(game, ".old", "save.dat", "CHANGED"), "the backup's saves are kept aside");
+    {
+        const std::vector<std::string> asides = Flow::ListAsides(game, slot);
+        Check(asides.size() == 2, "both copies are kept: nothing is deleted");
+        Check(asides.size() == 2 && asides[0].find(".old-2") != std::string::npos, "the newest copy is listed first");
+    }
+    // Again: the newest copy (the backup's) goes back.
+    Check(Flow::RestoreAside(game, slot, error), "RestoreAside again: " + error);
+    Check(ReadText(slot + "/save.dat") == "ORIGINAL", "the slot holds the newest copy");
+    Check(AsideHolds(game, ".old", "save.dat", "CHANGED"), "the older copy is still kept");
+
+    // A restore cut off between moving the slot aside and putting the backup in: the slot is gone, its saves wait as
+    // .pending. Putting the saves from before back is then the recovery itself.
+    Check(Flow::RestoreBackup(game, name, slot, error), "a restore to cut off: " + error);
+    std::string old_dir;
+    for (const std::string& dir : RestoreAreaDirs(game)) {
+        if (dir.size() > 8 && dir.compare(dir.size() - 8, 8, ".pending") == 0) {
+            old_dir = dir;
+        }
+    }
+    const std::string area = Flow::BackupsFolder(game) + "/.restore/";
+    std::string tag;
+    for (const std::string& dir : RestoreAreaDirs(game)) {
+        if (dir.size() > 4 && dir.compare(dir.size() - 4, 4, ".old") == 0) {
+            tag = dir.substr(0, dir.size() - 4);
+        }
+    }
+    Check(!tag.empty(), "a set-aside copy exists to work from");
+    Check(Flow::RemoveFolder(slot), "remove the slot as a crash would");
+    Check(std::rename(Flow::OnCard(area + tag + ".old").c_str(), Flow::OnCard(area + tag + ".pending").c_str()) == 0,
+          "move it to .pending as a crash would");
+    Check(Flow::RestoreAside(game, slot, error), "RestoreAside recovers the cut-off restore: " + error);
+    Check(ReadText(slot + "/save.dat") == "CHANGED", "the slot's own saves are back");
+    Check(!PathExists(area + tag + ".pending"), "the .pending copy is gone once recovered");
+    (void)old_dir;
+}
+
 } // namespace
 
 int main() {
@@ -304,6 +392,8 @@ int main() {
     TestRestoreAreaNeverABackupOrSlot();
     TestSlotTagsDiffer();
     TestRecoverSlot();
+    TestNoteCannotNameAFolderOutside();
+    TestPutBackTheSavesFromBefore();
 
     Flow::RemoveFolder("");
     rmdir(dir);
