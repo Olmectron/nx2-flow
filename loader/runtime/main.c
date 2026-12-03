@@ -220,6 +220,22 @@ int main(int argc, char **argv) {
     }
     const char *which = argc >= 2 ? argv[1] : named[0] ? named : NULL;
     const int opened = which ? nx2_game_open(which) : -2;
+    // If the game's main.npdm requests a larger main thread stack than the loader's (e.g. 2 MB vs hbloader's ~1 MB),
+    // reserve backing pages before trimming the loader's room so we can map a full StackRegion stack right before nx2_start.
+    u8 *main_stack_src = NULL;
+    u64 main_stack_size = 0, host_stack_size = 0;
+    if (!opened && nx2_game_stack_bytes) {
+        MemoryInfo omi = {0};
+        u32 opi = 0;
+        u64 cur_sp = 0;
+        __asm__ volatile("mov %0, sp" : "=r"(cur_sp));
+        if (R_SUCCEEDED(svcQueryMemory(&omi, &opi, cur_sp))) host_stack_size = omi.size;
+        const u64 need = ((u64)nx2_game_stack_bytes + 0x10000ull + 0xFFFull) & ~0xFFFull;  // +64 KB headroom for SVC/log frames
+        if (host_stack_size && need > host_stack_size) {
+            main_stack_src = (u8 *)nx2_big_alloc(need, 1);
+            if (main_stack_src) main_stack_size = need;
+        }
+    }
     // (The room kept for the game's modules, tables and unpacked files was a guess made before the game was known. Now that it
     // is, what the loader won't use of it is the game's: the program's heap is made that much smaller, as it was made the
     // host's part alone before. game.c says how far it needs to reach.)
@@ -639,6 +655,51 @@ int main(int argc, char **argv) {
         }
     }
     nx2_host_capture();
+#endif
+#ifdef NX2_LOADER
+    if (main_stack_src && main_stack_size) {
+        u64 reg_addr = 0, reg_size = 0;
+        const Result r1 = svcGetInfo(&reg_addr, InfoType_StackRegionAddress, CUR_PROCESS_HANDLE, 0);
+        const Result r2 = svcGetInfo(&reg_size, InfoType_StackRegionSize, CUR_PROCESS_HANDLE, 0);
+        u64 dst = 0;
+        if (R_SUCCEEDED(r1) && R_SUCCEEDED(r2) && reg_size > main_stack_size + 0x40000ull) {
+            for (u64 at = reg_addr + 0x10000ull; at < reg_addr + reg_size;) {
+                MemoryInfo smi = {0};
+                u32 spi = 0;
+                if (R_FAILED(svcQueryMemory(&smi, &spi, at)) || smi.addr + smi.size <= at) break;
+                if ((smi.type & 0xFFu) == MemType_Unmapped) {
+                    const u64 lo = smi.addr < at ? at : smi.addr;
+                    const u64 hi = smi.addr + smi.size > reg_addr + reg_size ? reg_addr + reg_size : smi.addr + smi.size;
+                    const u64 aligned = (lo + 0xFFFFull) & ~0xFFFFull;
+                    if (aligned >= lo && aligned + main_stack_size + 0x10000ull <= hi) {
+                        dst = aligned;
+                        break;
+                    }
+                }
+                at = smi.addr + smi.size;
+            }
+        }
+        const Result mrc = dst ? svcMapMemory((void *)dst, main_stack_src, main_stack_size) : 0xDC01u;
+        if (R_SUCCEEDED(mrc)) {
+            nx2_log("[nx2] the game asks for a %u KB main thread stack (the loader's is %u KB): mapped %u KB at %x\n",
+                    (u64)(nx2_game_stack_bytes >> 10), host_stack_size >> 10, main_stack_size >> 10, dst);
+            nx2_log_flush();
+            register u64 r_sp __asm__("x19") = (dst + main_stack_size) & ~15ull;
+            register u32 r_mh __asm__("w0") = envGetMainThreadHandle();
+            __asm__ volatile(
+                "mov sp, x19\n"
+                "mov x29, #0\n"
+                "bl nx2_start\n"
+                :
+                : "r"(r_sp), "r"(r_mh)
+                : "memory"
+            );
+            __builtin_unreachable();
+        }
+        nx2_log("[nx2] the game asks for a %u KB main thread stack (the loader's is %u KB), but mapping one failed (%x): staying on the loader's\n",
+                (u64)(nx2_game_stack_bytes >> 10), host_stack_size >> 10, (u64)mrc);
+        nx2_log_flush();
+    }
 #endif
     nx2_start(envGetMainThreadHandle());
     nx2_log_end();

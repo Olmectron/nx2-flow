@@ -42,7 +42,7 @@ char nx2_game_update_label[16];
 // 400 MB, 8192 at most; the console's 8992 for a game whose table of heaps keeps a stretch apart; game.cfg's figure otherwise.
 // tools/build.py and main.c have the story.)
 u32 nx2_game_cfg_mb;  // game.cfg's "memory", when it is there: told as it is, past what there is too
-u32 nx2_game_mb = 8192, nx2_game_room_mb = 400, nx2_game_apart_mb, nx2_game_fixed_mb, nx2_game_auto_heaps, nx2_game_remote_mb, nx2_game_sysres_kb;
+u32 nx2_game_mb = 8192, nx2_game_room_mb = 400, nx2_game_apart_mb, nx2_game_fixed_mb, nx2_game_auto_heaps, nx2_game_remote_mb, nx2_game_sysres_kb, nx2_game_stack_bytes;
 s64 nx2_game_save_data_size, nx2_game_save_journal_size;
 Nx2Module nx2_modules[MODULES];
 Nx2Image nx2_images[MODULES];
@@ -1495,7 +1495,7 @@ int nx2_game_open(const char *path) {
     u32 sysres_bytes = 0;
     {  // what its own description asks of the console (and its ProgramId if the NUP packages have title 0)
         const s64 npdm = nup_find(with_code.exefs, "main.npdm");
-        u8 head[0x18];
+        u8 head[0x20];
         int got_head = 0;
         if (npdm >= 0) {
             const NupFile f = nup_file((u64)npdm);
@@ -1534,6 +1534,9 @@ int nx2_game_open(const char *path) {
             nx2_game_remote_mb = r32(head + 0x10) >> 20, nx2_game_sysres_kb = sysres_bytes >> 10;
             if (nx2_game_remote_mb > 4096) nx2_game_remote_mb = 0;
             if (nx2_game_sysres_kb > (4096u << 10)) nx2_game_sysres_kb = 0;
+            const u32 stack_bytes = r32(head + 0x1C);
+            if (stack_bytes >= 0x4000 && stack_bytes <= (16u << 20))
+                nx2_game_stack_bytes = (stack_bytes + 0xFFFu) & ~0xFFFu;
         }
     }
 
