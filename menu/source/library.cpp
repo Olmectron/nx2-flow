@@ -475,7 +475,8 @@ bool IsGameFolder(const std::string& card_path) {
 std::string FolderNameFor(const std::string& title, const std::string& fallback) {
     std::string name;
     for (const char ch : title) {
-        const bool bad = static_cast<unsigned char>(ch) < 0x20 || std::strchr("\\/:*?\"<>|", ch) != nullptr;
+        const bool bad = static_cast<unsigned char>(ch) < 0x20 || static_cast<unsigned char>(ch) > 0x7E ||
+                        std::strchr("\\/:*?\"<>|", ch) != nullptr;
         if (!bad && name.size() < 80) {
             name += ch;
         }
