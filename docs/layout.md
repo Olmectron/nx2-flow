@@ -159,7 +159,7 @@ Written by the menu, read by the loader. A key that is absent or empty means the
 | `memory` | MB the game is told of (2048 to 8992). **Advanced** | decided by the loader |
 | `room` | MB the loader keeps for itself while it opens the game (128 to 2048); what the game turns out not to need of it is given back to the game. **Advanced** | 1024 |
 | `modules` | `whole`: no module is merged with another; `merge`: all that may be are. **Advanced**, by hand: the menu has no row for it | merged only when the game needs the places |
-| `dlc` | `off`: the added content unpacked in the game's `aoc/` isn't given to the game. By hand: the menu has no row for it | given |
+| `dlc` | `off`: the added content unpacked in the game's `aoc/` isn't given to the game (the menu's row, Added content) | given |
 | `start` | `layered` or `loader`: how a NUP file starts (a game folder and an NSP file start through LayeredFS only) | menu.cfg's |
 | `donor` | the title it runs in place of through LayeredFS: `current` (the title the menu is opened over), `random`, or a title id | automatic |
 | `self` | `off`: it never runs in place of its own installed copy | it may |

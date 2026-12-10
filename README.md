@@ -1,5 +1,12 @@
 # nx2-flow
 
+> [!NOTE]
+> **This fork adds added content (DLC) over LayeredFS.** A `.nup`'s add-on content is unpacked into the game folder's `aoc/`
+> and served from the card through the service stand-in, so DLC works with nothing installed on the console; a per-game
+> **Added content (DLC)** row turns it off again. Everything else is upstream 0.7.5. Grab
+> [the release](https://github.com/RealRobertBrownieJr/nx2-flow/releases/tag/v0.7.5-dlc) — `nx2-flow/standin.nso` is new
+> and required. It needs the service stand-in, so 32-bit games have no DLC.
+
 > [!WARNING]
 > **Experimental software. Use at your own risk.** Back up your saves before use. No warranty: the authors take no responsibility for any damage or loss (console, SD card, USB drive, saved data, account).
 
