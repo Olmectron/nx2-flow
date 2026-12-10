@@ -742,6 +742,25 @@ static u32 (*real_get_save_data_size)(s64 *, s64 *, const void *);
 static u32 get_save_data_size_watched(s64 *out_data, s64 *out_journal, const void *uid) {
     return nx2_get_save_data_size(out_data, out_journal, uid, real_get_save_data_size);
 }
+
+static u32 (*real_read_file)(u64 *, u64, s64, void *, u64);
+static u32 read_file_for_sd_saves(u64 *out_read, u64 handle, s64 offset, void *buffer, u64 size) {
+    if (!nx2_has_sd_save_fs() || size == 0)
+        return real_read_file(out_read, handle, offset, buffer, size);
+
+    // SD-backed reads can return fewer bytes than requested. Kirby Air Riders
+    // expects its large save reads to fill the request unless they reach EOF.
+    u64 total = 0;
+    u32 rc = 0;
+    while (total < size) {
+        u64 got = 0;
+        rc = real_read_file(&got, handle, offset + (s64)total, (u8 *)buffer + total, size - total);
+        if (rc || got == 0) break;
+        total += got;
+    }
+    if (out_read) *out_read = total;
+    return rc;
+}
 #endif
 
 void *nx2_override(const char *name) {
@@ -845,6 +864,10 @@ void *nx2_override(const char *name) {
         if (!strcmp(name, "_ZN2nn2fs15GetSaveDataSizeEPlS1_RKNS_7account3UidE")) {
             real_get_save_data_size = (u32 (*)(s64 *, s64 *, const void *))nx2_symbol(name);
             if (real_get_save_data_size) return get_save_data_size_watched;
+        }
+        if (!strcmp(name, "_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm")) {
+            real_read_file = (u32 (*)(u64 *, u64, s64, void *, u64))nx2_symbol(name);
+            if (real_read_file) return read_file_for_sd_saves;
         }
 
         // A Switch 2 game's AudioOut is its SDK's own, as its audio renderer is: this console's SDK reaches both through aud:u
