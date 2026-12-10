@@ -1,5 +1,8 @@
 # nx2-flow
 
+> [!IMPORTANT]
+>  **Fork note:** This is a fork of [Olmectron/nx2-flow](https://github.com/Olmectron/nx2-flow) that adds a **game language selector**. The patched build is in the [releases](https://github.com/ggiuliano93/nx2-flow-language/releases). The selector only works when games start through the **game loader** (not LayeredFS).
+
 > [!WARNING]
 > **Experimental software. Use at your own risk.** Back up your saves before use. No warranty: the authors take no responsibility for any damage or loss (console, SD card, USB drive, saved data, account).
 
@@ -16,6 +19,7 @@
 | [![Boxes](docs/images/thumbs/boxes.jpg)](docs/images/boxes.png)<br>Boxes | [![Cartridges](docs/images/thumbs/cartridges.jpg)](docs/images/cartridges.png)<br>Cartridges | [![Super](docs/images/thumbs/super.jpg)](docs/images/super.png)<br>Super |
 | [![Details](docs/images/thumbs/details.jpg)](docs/images/details.png)<br>Details | [![Pastel](docs/images/thumbs/pastel.jpg)](docs/images/pastel.png)<br>Pastel | [![Cards](docs/images/thumbs/cards.jpg)](docs/images/cards.png)<br>Cards |
 | [![Open folder](docs/images/thumbs/folder-open.jpg)](docs/images/folder-open.png)<br>Folders | [![Styles menu](docs/images/thumbs/styles-screen.jpg)](docs/images/styles-screen.png)<br>Styles | [![Joy-Con 2 pointer](docs/images/thumbs/pointer.jpg)](docs/images/pointer.png)<br>Joy-Con 2 Pointer |
+| <a href="docs/images/language-selector-global.jpg"><img src="docs/images/language-selector-global.jpg" width="400"></a><br>Game language (global) | <a href="docs/images/language-selector-game.jpg"><img src="docs/images/language-selector-game.jpg" width="400"></a><br>Game language (per game) | |
 
 ---
 
@@ -58,7 +62,8 @@ By default, **nx2-flow** runs games through **kaiHEN LayeredFS**, which swaps an
 - **Gamepad, touch & Joy-Con 2 mouse:** Navigate with standard controls, touch gestures, or slide a Joy-Con 2 as a pointer.
 - **Game card backup:** Dump your own physical game cards to `.xci` or directly to an unpacked LayeredFS folder.
 - **USB drive & PC streaming (`0.7+`, highly experimental):** Play unpacked game folders directly from a [USB drive](docs/wiki/Games-from-a-USB-drive.md) or over LAN from a [PC](docs/wiki/Games-from-a-PC.md) via **Settings → Games from** (requires the release's `kaihen-nx2-fork` files; Ethernet recommended for PC, best suited to Switch 1 games). **Try it at your own risk:** it was tried on one console, with few games.
-- **[Desktop Companion App](https://github.com/Olmectron/nx2-flow-companion/releases/latest):** Optional Windows/macOS/Linux app to batch-download SteamGridDB covers/icons, unpack games for LayeredFS, serve unpacked games over LAN (`0.6.0+`), repack `.nup` files with LZ4B compression, install shared styles, and send files over SD card, FTP, or Wi-Fi.
+- **[Desktop Companion App](https://github.com/Olmectron/nx2-flow-companion/releases/latest):** Optional Windows/macOS/Linux app to batch-download SteamGridDB covers/icons, unpack games for LayeredFS, serve unpacked games over LAN (`0.6.0+`), repack `.nup` files with LZ4B compression, install shared styles, and send files over SD card, FTP, or Wi-Fi.*
+- **Game language selector (fork):** Pick the language a game is told to use, globally in **Settings → Game language** or per game in its options (**Y** on a game). The game must contain the language. Only works with the **game loader**, not LayeredFS.
 
 ---
 
