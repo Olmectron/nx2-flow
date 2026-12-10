@@ -119,11 +119,58 @@ constexpr int kSheetModItem = 200;  // (a row for each mod set: kSheetModItem + 
 constexpr int kSheetSdSaves = 150;  // (the game's saves straight on the card, or swapped with the title's)
 constexpr int kSheetStandin = 151;  // (the service stand-in module, put in the game's code or not)
 constexpr int kSheetGpu = 152;      // (graphics memory, main.npdm's word 0x10: the game's own, or forced; LayeredFS)
+constexpr int kSheetLanguage = 153; // (the language the game is told to use, game.cfg's language=; the game loader)
 // (Graphics memory, forced: the numbers offered, in MB; 0 the game's own)
 constexpr int kGpuChoices[] = {0, 32, 48, 64, 96, 128, 192, 256, 384, 512};
 int GpuForced(const std::string& said) {
     const int mb = std::atoi(said.c_str());
     return mb > 0 && mb <= 4096 ? mb : 0;
+}
+// (Game language: the console language codes offered, with their names, for menu.cfg's language= (Settings) and a game's
+// game.cfg's language= (its options). Default: no line in the game's, it follows the menu's. System: no word of ours, the host
+// game's own answer stands. Only for a start through the game loader, which answers the game's question of its language.)
+struct GameLanguage {
+    const char* code;
+    const char* name;
+};
+constexpr GameLanguage kGameLanguages[] = {
+    {"", "Default"},      // (a game's own row only: it follows the menu's Settings row)
+    {"system", "System"}, // (the host game's own answer; the menu's row keeps no line for it)
+    {"ja", "Japanese"},
+    {"en-US", "English (US)"},
+    {"en-GB", "English (UK)"},
+    {"fr", "French"},
+    {"fr-CA", "French (Canada)"},
+    {"de", "German"},
+    {"it", "Italian"},
+    {"es", "Spanish"},
+    {"es-419", "Spanish (Latin America)"},
+    {"nl", "Dutch"},
+    {"pt", "Portuguese"},
+    {"pt-BR", "Portuguese (Brazil)"},
+    {"ru", "Russian"},
+    {"ko", "Korean"},
+    {"zh-Hans", "Chinese (Simplified)"},
+    {"zh-Hant", "Chinese (Traditional)"},
+};
+constexpr int kGameLanguageCount = static_cast<int>(sizeof kGameLanguages / sizeof *kGameLanguages);
+// What the menu's Settings row shows for a menu.cfg language= (no line: System).
+static std::string GameLanguageName(const std::string& said);
+// Where a game.cfg's language= is in the list; -1 when it isn't there (a code put in by hand, such as zh-CN).
+static int GameLanguageAt(const std::string& said) {
+    for (int k = 0; k < kGameLanguageCount; ++k) {
+        if (said == kGameLanguages[k].code) {
+            return k;
+        }
+    }
+    return -1;
+}
+static std::string GameLanguageName(const std::string& said) {
+    if (said.empty()) {
+        return kGameLanguages[1].name;
+    }
+    const int at = GameLanguageAt(said);
+    return at >= 0 ? std::string{kGameLanguages[at].name} : said;
 }
 // The service stand-in (game.cfg's standin=on|off): on by default (since the module loads in native games too: tried with
 // several, 2026-12-01), and to be turned off for a game that closes as it starts. Never for a 32-bit game (the module is
@@ -150,7 +197,7 @@ static std::vector<std::string> mods_checked(const std::string& said) {
 }
 
 enum AdvancedRow { kAdvancedMemory, kAdvancedRoom, kAdvancedLearn };
-enum SettingRow { kSetFolder, kSetSource, kSetUsbSpeed, kSetPcHost, kSetStart, kSetWhole, kSetShelf, kSetCovers, kSetCases, kSetTheme, kSetDownload, kSetTransfer, kSetCap, kSetRescan, kSetDups, kSetFiles,
+enum SettingRow { kSetFolder, kSetSource, kSetUsbSpeed, kSetPcHost, kSetStart, kSetLanguage, kSetWhole, kSetShelf, kSetCovers, kSetCases, kSetTheme, kSetDownload, kSetTransfer, kSetCap, kSetRescan, kSetDups, kSetFiles,
                   kSetRenderer, kSetFps, kSetEndless, kSetViews, kSetDump, kSetSounds, kSetMusic, kSetLabels, kSetProgress };
 
 // What the two advanced numbers may be (docs/layout.md), and the steps the pad takes.
@@ -373,6 +420,7 @@ void App::LoadSettings() {
         list = comma == std::string::npos ? std::string{} : list.substr(comma + 1);
     }
     start_layered = Value(cfg, "start") != "loader";
+    game_language = Value(cfg, "language");
     source_usb = Value(cfg, "source") == "usb";
     source_pc = Value(cfg, "source") == "pc";
     pc_host = Value(cfg, "pc_host");
@@ -409,6 +457,11 @@ void App::SaveSettings() {
     Settings cfg = ReadSettings(kMenuCfg); // (a key this version doesn't know is kept)
     cfg["games"] = games_folder;
     cfg["start"] = start_layered ? "layered" : "loader";
+    if (game_language.empty() || game_language == "system") {
+        cfg.erase("language");
+    } else {
+        cfg["language"] = game_language;
+    }
     cfg["source"] = source_pc ? "pc" : source_usb ? "usb" : "sd";
     cfg["pc_host"] = pc_host;
     cfg["whole"] = whole_romfs ? "on" : "off";
@@ -3234,6 +3287,23 @@ std::vector<App::Row> App::SheetRows() {
         gpu_row.id = kSheetGpu;
         auto at_whole = std::find_if(rows.begin(), rows.end(), [](const Row& r) { return r.id == kSheetWhole; });
         rows.insert(at_whole == rows.end() ? rows.end() : at_whole + 1, gpu_row);
+        {   // (the language the game is told to use: through the game loader only)
+            const std::string said = Value(game_cfg, "language");
+            const int at = GameLanguageAt(said);
+            Row language_row{"Game language",
+                             layered ? "(game loader only)"
+                             : said.empty() ? std::string{"Default ("} + GameLanguageName(game_language) + ")"
+                             : at >= 0     ? std::string{kGameLanguages[at].name}
+                                           : said,
+                             "The language this game is told to use when it asks for one. Default: the menu's Settings row Game language. "
+                             "System: what the game the homebrew menu was started over answers, which is the console's language only "
+                             "where that game has it. The game must contain the language you pick. Only when games start through "
+                             "the game loader, not through LayeredFS.",
+                             !layered};
+            language_row.id = kSheetLanguage;
+            auto at_gpu = std::find_if(rows.begin(), rows.end(), [](const Row& r) { return r.id == kSheetGpu; });
+            rows.insert(at_gpu == rows.end() ? rows.end() : at_gpu + 1, language_row);
+        }
         for (const Row& mod : mod_rows) {
             rows.push_back(mod);
         }
@@ -3311,6 +3381,20 @@ std::vector<App::Row> App::SheetRows() {
 void App::ChangeSheet(int row, int dir, bool press) {
     Game* game = Selected();
     if (!game) {
+        return;
+    }
+    if (row == kSheetLanguage) {
+        if (StartsLayered(*game)) {
+            return;
+        }
+        const int now = GameLanguageAt(Value(game_cfg, "language"));
+        const int to = ((now < 0 ? 0 : now) + (dir < 0 ? kGameLanguageCount - 1 : 1)) % kGameLanguageCount;
+        if (to) {
+            game_cfg["language"] = kGameLanguages[to].code;
+        } else {
+            game_cfg.erase("language");
+        }
+        WriteGameCfg();
         return;
     }
     if (row == kSheetGpu) {
@@ -4099,6 +4183,12 @@ std::vector<App::Row> App::SettingsRows() {
         start_help += " " + lfs.why;
     }
     rows.push_back({"Start games", start_layered ? "LayeredFS" : "Game loader", start_help, true});
+    rows.push_back({"Game language", GameLanguageName(game_language),
+                    "The language every game is told to use when it asks for one, unless the game's own options say another. "
+                    "System: what the game the homebrew menu was started over answers, which is the console's language only where "
+                    "that game has it. The game must contain the language you pick. Only when games start through the game loader, "
+                    "not through LayeredFS.",
+                    true});
     rows.push_back({"Whole RomFS", whole_romfs ? "On" : "Off", kWholeHelp, true});
     rows.push_back({"Style", styles.empty() ? std::string{"-"} : CurStyle().name,
                     "Library layout and theme. Press A to manage styles or export one to /nx2-flow/styles/.", true});
@@ -4186,6 +4276,14 @@ void App::ChangeSetting(int row, int dir, bool press) {
     case kSetStart:
         start_layered = !start_layered;
         break;
+    case kSetLanguage: {
+        // (the entries from System on: Default is for a game's own row)
+        const int n = kGameLanguageCount - 1;
+        const int now = std::max(1, game_language.empty() ? 1 : GameLanguageAt(game_language));
+        const int to = 1 + ((now - 1) + (dir < 0 ? n - 1 : 1)) % n;
+        game_language = to == 1 ? std::string{} : std::string{kGameLanguages[to].code};
+        break;
+    }
     case kSetWhole:
         whole_romfs = !whole_romfs;
         break;

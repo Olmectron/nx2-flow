@@ -125,6 +125,7 @@ its slot and the title's own put back.
 |---|---|
 | `games` | the folder the games are in (`/nx2-flow/games` when absent) |
 | `start` | `loader`: games start with the game loader; anything else: through kaiHEN's LayeredFS when it has it |
+| `language` | A console language code (as in game.cfg's `language`): what every game is told of its language when it asks, unless its game.cfg says another; absent or `system`: the host game's own answer. The game loader only. The menu's Settings row Game language |
 | `whole` | `off`: a game started through LayeredFS has its `romfs.bin` laid over the title's files one by one, unless its game.cfg says otherwise (below); anything else: served as its whole RomFS |
 | `style` | how the games stand on the shelf, by name (`Showroom` when absent) |
 | `covers` | `hidden`: every game shows its own icon; anything else: covers are shown |
@@ -155,6 +156,7 @@ Written by the menu, read by the loader. A key that is absent or empty means the
 | `room` | MB the loader keeps for itself while it opens the game (128 to 2048); what the game turns out not to need of it is given back to the game. **Advanced** | 1024 |
 | `modules` | `whole`: no module is merged with another; `merge`: all that may be are. **Advanced**, by hand: the menu has no row for it | merged only when the game needs the places |
 | `dlc` | `off`: the add-on content the NUP file holds is not given to the game. By hand: the menu has no row for it | given |
+| `language` | A console language code (`ja` `en-US` `en-GB` `fr` `fr-CA` `de` `it` `es` `es-419` `nl` `pt` `pt-BR` `ru` `ko` `zh-Hans` `zh-Hant`, also `zh-CN` `zh-TW`): the game loader answers the game's question of its language with it. `system`: no word of the loader's, the host game's own answer. The menu's row Game language (a game's options) sets it | menu.cfg's |
 | `start` | `layered` or `loader`: how a NUP file starts (a game folder and an NSP file start through LayeredFS only) | menu.cfg's |
 | `donor` | the title it runs in place of through LayeredFS: `current` (the title the menu is opened over), `random`, or a title id | automatic |
 | `self` | `off`: it never runs in place of its own installed copy | it may |

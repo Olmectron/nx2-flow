@@ -495,6 +495,9 @@ private:
     // kaiHEN's LayeredFS (asked once at startup), and menu.cfg's "start": games start through it, or with the game loader.
     Platform::LayeredSupport lfs;
     bool start_layered{true};
+    // menu.cfg's "language": the language every game is told to use when its game.cfg has none (a console language code; empty:
+    // the host game's own answer). The game loader only.
+    std::string game_language;
     // menu.cfg's "whole": a game started through LayeredFS gets romfs.whole (its romfs.bin served as the whole RomFS, by a kaiHEN
     // fork) unless its game.cfg says otherwise. On unless it says "off" (nx2-layered's default too).
     bool whole_romfs{true};

@@ -321,6 +321,16 @@ static int applet_ipc(u8 *m, u32 *h, u32 type, u32 cmd) {
         nx2_ipc_answer(m, 0, ver, sizeof ver, 0);
         return 1;
     }
+    // GetDesiredLanguage (IApplicationFunctions command 21): the language game.cfg names (language=it), in place of the host's own
+    // answer, which is the console's language as far as the HOST game supports it. The answer is a language code: up to 7 characters
+    // and a NUL, in 8 bytes.
+    if (kind == 1 && applet_funcs && object == applet_funcs && cmd == 21 && nx2_game_language[0]) {
+        u8 code[8] = {0};
+        for (u32 k = 0; k < 7 && nx2_game_language[k]; k++) code[k] = (u8)nx2_game_language[k];
+        nx2_log("[applet] the game asks its language (command 21): told \"%s\" (game.cfg)\n", nx2_game_language);
+        nx2_ipc_answer(m, 0, code, sizeof code, 0);
+        return 1;
+    }
 #endif
     // The SDK's start waits for the system's message that the program has the screen (15: the focus changed), and the host library
     // took that message at its own start: the SDK waited for good, a black screen (log, 2026-11-22). It is given once more, here.

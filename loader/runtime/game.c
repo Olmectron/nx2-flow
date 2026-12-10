@@ -36,6 +36,7 @@ s64 nx2_zbic_to_zstd(const u8 *data, u64 size, u8 *out, u64 room);  // zbic.c
 #define MODULES 12
 char nx2_game_id[17] = "unknown";
 char nx2_game_display_version[16];
+char nx2_game_language[8];  // game.cfg's "language": a console language code (\"it\", \"es-419\"...) the game is told to use; empty: not set
 u64 nx2_game_title_id;
 char nx2_mods_code[FS_MAX_PATH];
 char nx2_game_update_label[16];
@@ -1362,9 +1363,9 @@ static void heaps_read(void) {
 
 // ---------------------------------------------------------------- the game's folder and its settings
 // game.cfg: lines of key=value (docs/layout.md of nx2-flow). The value of a key, or "" when it isn't there.
-static void setting(const char *key, char *to, u64 room) {
+static void setting_in(const char *path, const char *key, char *to, u64 room) {
     to[0] = 0;
-    FILE *f = fopen(nx2_file("game.cfg"), "r");
+    FILE *f = fopen(path, "r");
     if (!f) return;
     char line[256];
     const u64 len = strlen(key);
@@ -1377,6 +1378,7 @@ static void setting(const char *key, char *to, u64 room) {
         }
     fclose(f);
 }
+static void setting(const char *key, char *to, u64 room) { setting_in(nx2_file("game.cfg"), key, to, room); }
 
 // <folder>/readtest: how fast the card gives pieces of the NUP file, measured before the game starts, and of one more file beside
 // it if the switch file names one (a path of the card, as "/folder/file"): for telling whether a file that was written on the
@@ -1776,6 +1778,32 @@ int nx2_game_open(const char *path) {
         if (aoc_pkg_count && !strcmp(dlc, "off")) {
             nx2_log("[game] the %u add-on content package(s) of the NUP file are left out: game.cfg says dlc=off\n", (u64)aoc_pkg_count);
             aoc_pkg_count = 0;
+        }
+    }
+    // The language the game is told to use when it asks (IApplicationFunctions::GetDesiredLanguage, svc.c): a console language
+    // code such as it, es, es-419, zh-Hans. game.cfg's "language" first (system: no word of ours, the host's own answer stands),
+    // and when the game's has none, menu.cfg's, the menu's Settings row Game language. Neither: the host's own answer stands.
+    {
+        static const char *const codes[] = {"ja", "en-US", "fr", "de", "it", "es", "zh-CN", "ko", "nl", "pt", "ru", "zh-TW",
+                                            "en-GB", "fr-CA", "es-419", "zh-Hans", "zh-Hant", "pt-BR"};
+        char lang[16];
+        const char *from = "game.cfg";
+        setting("language", lang, sizeof lang);
+        if (!lang[0]) {
+            setting_in("sdmc:/nx2-flow/menu.cfg", "language", lang, sizeof lang);
+            from = "menu.cfg";
+        }
+        nx2_game_language[0] = 0;
+        if (lang[0] && strcmp(lang, "system")) {
+            int known = 0;
+            for (u32 k = 0; k < sizeof codes / sizeof *codes; k++)
+                if (!strcmp(lang, codes[k])) known = 1;
+            if (known) {
+                strcpy(nx2_game_language, lang);
+                nx2_log("[game] %s: the game is told to use the language \"%s\"\n", from, nx2_game_language);
+            } else {
+                nx2_log("[game] %s says language=%s, which is not a console language code (ja en-US en-GB fr fr-CA de it es es-419 nl pt pt-BR ru ko zh-Hans zh-Hant zh-CN zh-TW): left alone\n", from, lang);
+            }
         }
     }
     for (u32 k = 0; k < aoc_pkg_count;) {
