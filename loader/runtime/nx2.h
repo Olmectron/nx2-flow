@@ -60,6 +60,8 @@ void *nx2_big_alloc(u64 size, int low);   // whole pages of it (low: from its bo
 void nx2_big_free(void *piece);
 u64 nx2_game_room_end(void);              // how far that stretch has to reach for the game that was opened (0: as far as it does)
 void nx2_game_room_trimmed(u64 end);      // ... and that it ends there now: what was past it is the game's
+u64 nx2_game_bss_room_end(void);          // how far that stretch must grow for whole modules' bss when it falls short (0: already fits)
+void nx2_game_room_grown(u64 end);        // ... and that it was grown to end
 int nx2_merge_plan(const char *wish);     // merge.c: the modules that needn't be whole made into one image, when the game needs the room
 int nx2_merge_map(void *ro_service);      // ... and that image mapped by the loader service, after the modules kept whole
 u64 nx2_game_rom_size(void);               // the game's files as one image, made from the NUP's (and a mods folder's) as it is read

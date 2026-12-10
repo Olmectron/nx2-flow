@@ -72,6 +72,7 @@ static u32 heap_given_rc;
 #ifdef NX2_LOADER
 static int vam_auto;  // the host has no system resource and the game was made for one: the pool of vam.c, unasked
 static u64 loader_room;  // (the game loader's room for a game's modules and unpacked files, below)
+static int loader_room_manual;  // 1 when "room=<MB>" was passed explicitly by the user/menu
 #endif
 void __libnx_initheap(void) {
     extern char *fake_heap_start, *fake_heap_end;
@@ -128,7 +129,7 @@ void __libnx_initheap(void) {
                     u64 mb = 0;
                     const char *d = c + 5;
                     for (; *d >= '0' && *d <= '9'; d++) mb = mb * 10 + (u64)(*d - '0');
-                    if ((!*d || *d == ' ' || *d == '"') && mb >= 128 && mb <= 4096) room = mb;
+                    if ((!*d || *d == ' ' || *d == '"') && mb >= 128 && mb <= 4096) room = mb, loader_room_manual = 1;
                 }
             host += room << 20;
             loader_room = room << 20;
@@ -254,7 +255,7 @@ int main(int argc, char **argv) {
     // (The room kept for the game's modules, tables and unpacked files was a guess made before the game was known. Now that it
     // is, what the loader won't use of it is the game's: the program's heap is made that much smaller, as it was made the
     // host's part alone before. game.c says how far it needs to reach.)
-    u64 room_back = 0;
+    u64 room_back = 0, room_grown = 0;
     if (!opened && heap_given) {
         const u64 end = nx2_game_room_end(), host = end > heap_at ? (end - heap_at + 0x1FFFFF) & ~0x1FFFFFull : 0;
         void *at = NULL;
@@ -262,10 +263,19 @@ int main(int argc, char **argv) {
             room_back = heap_host - host;
             heap_given += room_back, heap_host = host;
             nx2_game_room_trimmed(heap_at + host);
+        } else if (!loader_room_manual) {
+            const u64 grow_end = nx2_game_bss_room_end();
+            const u64 grow_host = grow_end > heap_at ? (grow_end - heap_at + 0x1FFFFF) & ~0x1FFFFFull : 0;
+            if (grow_host > heap_host && grow_host + (512ull << 20) <= heap_was && R_SUCCEEDED(svcSetHeapSize(&at, grow_host))) {
+                room_grown = grow_host - heap_host;
+                heap_given = heap_was - grow_host, heap_host = grow_host;
+                nx2_game_room_grown(heap_at + grow_host);
+            }
         }
     }
     nx2_log_start();
     if (room_back) nx2_log("[nx2] %u MB of the room kept for the game's modules and files are not needed for this game: they are the game's to take\n", room_back >> 20);
+    if (room_grown) nx2_log("[nx2] %u MB added to the loader's room for this game's module bss (now %u MB)\n", room_grown >> 20, heap_host >> 20);
     if (menu && envHasNextLoad()) envSetNextLoad(menu, menu);
     if (opened) {
         nx2_log("[nx2] %s: the game can't be started (the lines above say why)\n", which ? which : "no NUP file was named: this program is started by nx2-flow's menu");

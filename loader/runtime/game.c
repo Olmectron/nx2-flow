@@ -362,6 +362,43 @@ void nx2_game_room_trimmed(u64 end) {
     }
     __atomic_store_n(&pieces_lock, 0, __ATOMIC_RELEASE);
 }
+// Where the stretch must grow to fit whole modules' bss when the free tail falls short (0: already fits).
+static u64 big_end_for_bss(u64 bss_need) {
+    u64 end = 0;
+    nx2_spin_lock(&pieces_lock);
+    if (nx2_big_size && bss_need) {
+        const u64 cur_end = (u64)nx2_big_at + nx2_big_size;
+        const int tail_used = npieces && pieces[npieces - 1].used;
+        if (!tail_used || npieces < PIECES) {
+            const u64 tail_at = !npieces ? (u64)nx2_big_at
+                                         : (tail_used ? pieces[npieces - 1].at + pieces[npieces - 1].size : pieces[npieces - 1].at);
+            const u64 want = tail_at + ((bss_need + 0xFFF) & ~0xFFFull);
+            if (want > cur_end) end = want;
+        }
+    }
+    __atomic_store_n(&pieces_lock, 0, __ATOMIC_RELEASE);
+    return end;
+}
+void nx2_game_room_grown(u64 end) {
+    nx2_spin_lock(&pieces_lock);
+    const u64 cur_end = (u64)nx2_big_at + nx2_big_size;
+    if (nx2_big_size && end > cur_end) {
+        const u64 add = end - cur_end;
+        if (!npieces) {
+            nx2_big_size = end - (u64)nx2_big_at;
+        } else if (!pieces[npieces - 1].used) {
+            pieces[npieces - 1].size += add;
+            nx2_big_size = end - (u64)nx2_big_at;
+        } else if (npieces < PIECES) {
+            pieces[npieces].at = cur_end;
+            pieces[npieces].size = add;
+            pieces[npieces].used = 0;
+            npieces++;
+            nx2_big_size = end - (u64)nx2_big_at;
+        }
+    }
+    __atomic_store_n(&pieces_lock, 0, __ATOMIC_RELEASE);
+}
 // what can still be had of it: all that is free, and the largest piece
 static void big_left(u64 *all, u64 *largest) {
     *all = *largest = 0;
@@ -1406,6 +1443,19 @@ static void read_test(void) {
     if (two) fsFileClose(&second);
 }
 
+// Whole modules' bss (whole.c: nx2_map_modules runs after main.c adjusts the loader's stretch).
+static u64 modules_bss_need(void) {
+    u64 bss_need = 0;
+    for (unsigned k = 0; k < nx2_module_count; k++) {
+        const Nx2Image *im = &nx2_images[k];
+        if (!im->image) continue;
+        const u64 rw_end = (im->image_size + 0xFFFull) & ~0xFFFull;
+        const u64 bss_size = (nx2_modules[k].end > rw_end ? nx2_modules[k].end - rw_end : 0) + 0x1000ull;
+        bss_need += (bss_size + 0xFFFull) & ~0xFFFull;
+    }
+    return bss_need;
+}
+
 // How far the loader's own stretch of memory has to reach for this game, as an address (0: as far as it does now). main.c asks
 // once the game is open, and gives the game what is past it.
 u64 nx2_game_room_end(void) {
@@ -1437,16 +1487,11 @@ u64 nx2_game_room_end(void) {
         if (cache > all) cache = all;
         cache += (nx2_game_apart_mb >= 1024 ? 8u : 16u) << 20;
     }
-    // Whole modules' bss (whole.c: nx2_map_modules runs after main.c trims the loader's stretch, so keep room for them here).
-    u64 bss_need = 0;
-    for (unsigned k = 0; k < nx2_module_count; k++) {
-        const Nx2Image *im = &nx2_images[k];
-        if (!im->image) continue;
-        const u64 rw_end = (im->image_size + 0xFFFull) & ~0xFFFull;
-        const u64 bss_size = (nx2_modules[k].end > rw_end ? nx2_modules[k].end - rw_end : 0) + 0x1000ull;
-        bss_need += (bss_size + 0xFFFull) & ~0xFFFull;
-    }
-    return big_end_wanted(bss_need + cache);
+    return big_end_wanted(modules_bss_need() + cache);
+}
+
+u64 nx2_game_bss_room_end(void) {
+    return big_end_for_bss(modules_bss_need());
 }
 
 // NUP package metadata TLV helpers (menu/source/nup.cpp: facts are numbered from 0 or 1; NPDM begins with "META", NACP is first_fact + 1).
