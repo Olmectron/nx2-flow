@@ -917,6 +917,86 @@ bool PlanNup(Nup::Reader& r, NupToc& t, NupPlan& plan, std::string& error) {
     return true;
 }
 
+/// The container's added content (packages of kind 2), each as a folder under `work/aoc/<index>/` of parts 00, 01, ...
+/// (its RomFS image, always in parts: the stand-in module reads one layout) and a marker `.ok` written last. `index` is the
+/// package's title id's low 12 bits (the game's id + 0x1000 + it). Fails only when one can't be read or written: the game
+/// itself is still unpacked, the rest of the added content skipped.
+bool ExtractNupAddons(Nup::Reader& r, NupToc& t, const std::string& work, std::string& error) {
+    std::vector<const NupPackage*> addons;
+    for (const NupPackage& p : t.packages) {
+        if (p.kind == 2 && p.romfs != 0xFFFFFFFF) {
+            addons.push_back(&p);
+        }
+    }
+    if (addons.empty()) {
+        return true;
+    }
+    if (mkdir((work + "/aoc").c_str(), 0777) != 0 && errno != EEXIST) {
+        error = "could not create the added content folder (" + std::string{std::strerror(errno)} + ")";
+        return false;
+    }
+    for (const NupPackage* p : addons) {
+        std::vector<std::pair<std::string, u64>> list;
+        if (!t.Walk(p->romfs, "", list)) {
+            error = "added content: table of contents is damaged";
+            return false;
+        }
+        std::map<std::string, std::pair<u64, u32>> files;
+        std::vector<u64> numbers;  // (a file number for each path, by the order they are met)
+        for (auto& [path, k] : list) {
+            files[path] = {t.File(k).size, static_cast<u32>(numbers.size())};
+            numbers.push_back(k);
+        }
+        RomLayout layout;
+        if (!files.empty() && !LayOut(files, layout, error)) {
+            error = "added content: " + error;
+            return false;
+        }
+        if (files.empty()) {
+            continue;  // (a package with no files: nothing to serve)
+        }
+        char index[8];
+        std::snprintf(index, sizeof index, "%04x", static_cast<unsigned>(p->title & 0xFFF));
+        const std::string dir = work + "/aoc/" + index;
+        {
+            std::lock_guard lock{g_mutex};
+            g_progress.total += layout.size;
+        }
+        Stage(std::string{"Extracting added content "} + index);
+        Out out;
+        bool ok = out.OpenParts(dir, kRomfsPart) && out.Write(layout.head.data(), layout.head.size());
+        u64 at = 0;
+        for (const RomLayout::Piece& piece : layout.order) {
+            if (!ok) {
+                break;
+            }
+            ok = out.Zeros(piece.offset - at);
+            const NupFile f = t.File(numbers[piece.source]);
+            ok = ok && CopyNupFile(r, f, out, error, "aoc/" + std::string{index} + "/" + t.Name(f.name_off, f.name_len));
+            at = piece.offset + piece.size;
+        }
+        ok = ok && out.Write(layout.tail.data(), layout.tail.size()) && out.Close();
+        if (ok && out.written != layout.size) {
+            error = "added content " + std::string{index} + ": RomFS size mismatch";
+            ok = false;
+        }
+        if (!ok && error.empty()) {
+            error = "could not write added content " + std::string{index} + " (check free SD card space)";
+        }
+        if (!ok) {
+            return false;
+        }
+        std::FILE* mark = std::fopen((dir + "/.ok").c_str(), "wb");
+        const std::string said = "romfs=" + std::to_string(layout.size) + "\n";
+        const bool marked = mark && std::fwrite(said.data(), 1, said.size(), mark) == said.size() && std::fclose(mark) == 0;
+        if (!marked) {
+            error = "could not write the marker of added content " + std::string{index};
+            return false;
+        }
+    }
+    return true;
+}
+
 void RunNup(std::vector<Nup::Part> parts, std::string into) {
     std::string error;
     const std::string work = Parent(into) + "/." + into.substr(into.rfind('/') + 1) + ".unpacking";
@@ -986,6 +1066,9 @@ void RunNup(std::vector<Nup::Part> parts, std::string into) {
         if (!ok && error.empty()) {
             error = "could not write romfs.bin (check free SD card space)";
         }
+    }
+    if (ok) {
+        ok = ExtractNupAddons(r, toc, work, error);
     }
     if (ok) {
         Stage("Writing metadata...");

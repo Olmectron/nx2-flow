@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <dirent.h>
 #include <memory>
 #include <set>
 #include <thread>
@@ -119,6 +120,7 @@ constexpr int kSheetModItem = 200;  // (a row for each mod set: kSheetModItem + 
 constexpr int kSheetSdSaves = 150;  // (the game's saves straight on the card, or swapped with the title's)
 constexpr int kSheetStandin = 151;  // (the service stand-in module, put in the game's code or not)
 constexpr int kSheetGpu = 152;      // (graphics memory, main.npdm's word 0x10: the game's own, or forced; LayeredFS)
+constexpr int kSheetDlc = 153;      // (the added content unpacked beside the game, served from the card or not)
 // (Graphics memory, forced: the numbers offered, in MB; 0 the game's own)
 constexpr int kGpuChoices[] = {0, 32, 48, 64, 96, 128, 192, 256, 384, 512};
 int GpuForced(const std::string& said) {
@@ -131,6 +133,26 @@ int GpuForced(const std::string& said) {
 static bool standin_default(int kind) { return kind != 4; }
 static bool standin_on(const std::string& said, int kind) {
     return kind != 4 && (said == "on" || (said != "off" && standin_default(kind)));
+}
+// How many added content packages the game's folder has, unpacked by the extraction (folders under aoc/ with their .ok marker).
+// (the folder itself: for a game unpacked from a file that is its own folder on the card, not the title id's data folder)
+int AocCount(const Game& game) {
+    const std::string aoc = game.path + "/aoc";
+    DIR* d = opendir(aoc.c_str());
+    if (!d) {
+        return 0;
+    }
+    int n = 0;
+    while (const dirent* e = readdir(d)) {
+        if (e->d_name[0] == '.') {
+            continue;
+        }
+        if (Exists(aoc + "/" + e->d_name + "/.ok")) {
+            ++n;
+        }
+    }
+    closedir(d);
+    return n;
 }
 static std::vector<std::string> mods_checked(const std::string& said) {
     std::vector<std::string> names;
@@ -1801,6 +1823,7 @@ Platform::LayeredStart App::LayeredFor(const Game& game) const {
     s.ngc = Value(cfg, "ngc") != "off";
     s.standin = standin_on(Value(cfg, "standin"), s.kind);  // (the game's options: Service stand-in)
     s.sdsaves = s.standin && Value(cfg, "sdsaves") != "off";  // (Saves on the card: done by the stand-in)
+    s.dlc = Value(cfg, "dlc") != "off";  // (the game's options: Added content)
     s.gpu_mb = static_cast<unsigned>(GpuForced(Value(cfg, "gpu")));  // (the game's options: Graphics memory)
     s.usb_image = game.usb_image, s.usb_code = game.usb_code;
     s.net_host = game.net_host;
@@ -3205,6 +3228,14 @@ std::vector<App::Row> App::SheetRows() {
                      "has trouble saving.",
                  standin_now};
     sd_saves.id = kSheetSdSaves;
+    const int aoc_count = AocCount(*game);
+    Row dlc_row{"Added content (DLC)",
+                game_kind == 4 ? "N/A (32-bit)" : !standin_now ? "Off (requires stand-in)" : Value(game_cfg, "dlc") == "off" ? "Off" : "On",
+                aoc_count ? std::to_string(aoc_count) + " package(s) unpacked beside the game, read straight from the card by the "
+                            "service stand-in (nothing is installed). Off: the game is told it has none."
+                          : "No added content was found in the game's file. Off: the game is told it has none.",
+                game_kind != 4 && standin_now};
+    dlc_row.id = kSheetDlc;
     // (a row for each mod set, to check several at once for a start through LayeredFS)
     std::vector<Row> mod_rows;
     {
@@ -3222,7 +3253,7 @@ std::vector<App::Row> App::SheetRows() {
     }
     if (!sheet_layered) {
         // (first of all: they decide how the game starts through LayeredFS)
-        rows.insert(rows.begin(), {standin_row, sd_saves});
+        rows.insert(rows.begin(), {standin_row, sd_saves, dlc_row});
         // (advanced, LayeredFS: graphics memory, after Whole RomFS. Not on the screen before a start)
         const int gpu = GpuForced(Value(game_cfg, "gpu"));
         Row gpu_row{"Graphics memory (LayeredFS, advanced)",
@@ -3276,7 +3307,7 @@ std::vector<App::Row> App::SheetRows() {
             standin_row.value = "Not used (in place of itself)";
             sd_saves.value = "Not used (in place of itself)";
         }
-        only.insert(only.begin(), {standin_row, sd_saves});  // (first of all, as in the game's options)
+        only.insert(only.begin(), {standin_row, sd_saves, dlc_row});  // (first of all, as in the game's options)
         for (const Row& mod : mod_rows) {
             only.push_back(mod);
         }
@@ -3352,6 +3383,18 @@ void App::ChangeSheet(int row, int dir, bool press) {
             game_cfg.erase("sdsaves");
         } else {
             game_cfg["sdsaves"] = "off";
+        }
+        WriteGameCfg();
+        return;
+    }
+    if (row == kSheetDlc) {
+        if (!standin_on(Value(game_cfg, "standin"), game->kind ? game->kind : 1)) {
+            return;  // (locked while the stand-in is off)
+        }
+        if (Value(game_cfg, "dlc") == "off") {
+            game_cfg.erase("dlc");
+        } else {
+            game_cfg["dlc"] = "off";
         }
         WriteGameCfg();
         return;

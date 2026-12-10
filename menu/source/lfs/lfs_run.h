@@ -52,6 +52,8 @@ typedef struct {
                             // service the title doesn't allow is answered with nothing instead of refused (kaiHEN 20261201)
     int sdsaves;            // its saves served straight from its slot on the card by the stand-in module (the title's own saves
                             // not swapped): needs the module and kaiHEN 20261201; else, or when not set, swapped as before
+    int dlc;                // its added content (aoc/ in its folder) served from the card by the stand-in module; off: the module
+                            // tells it the game has none (game.cfg's dlc=off)
     int svc_ok;             // the user was told the title doesn't allow services the game uses, and goes on
     unsigned gpu_mb;        // graphics memory (main.npdm's word 0x10) forced to this many MB; 0: the game's own
 } LfsGame;

@@ -30,6 +30,9 @@ Two homebrew programs for a Switch 2, both in one folder of the card so that the
     exefs_patches/                   (also copied to sdmc:/kaihen/exefs_patches/nx2-flow/ while it runs through LayeredFS)
     cache/<index>/                   its "cache storage", what a game keeps that it can make again: one folder for each
                                      index (four hex digits), apart from the saved data and the same for every slot
+    aoc/<index>/                     its added content (DLC), one folder for each index (four hex digits): the package's
+                                     RomFS as parts 00, 01, ... and a marker .ok, served from the card by the stand-in.
+                                     Nothing is installed on the console
     log.txt  log.prev.txt  crash.txt the loader's log of the last run, of the one before, and a run that ended badly
     mods/                            files laid over the game's own (the default set)
     modsets/<name>/                  other sets of such files, one folder each
@@ -66,7 +69,8 @@ The game is to be a **game folder**:
 nx2-layered's game folders (with its direct.txt) are taken as they are. The menu makes one:
 
 - of a **NUP file**, when it is first started this way: it asks first, unpacks it (the game and its updates' files laid over it;
-  added content isn't kept), and deletes the NUP file once the folder is whole;
+  its added content kept apart in `aoc/` and served from the card by the stand-in), and deletes the NUP file once the folder is
+  whole;
 - of an **NSP file** (a game in the compatibility mode: it runs this way only), with `/switch/prod.keys`, and with its update's
   NSP when it is beside it (its title id ends in 800). Both are deleted once the folder is whole;
 - of a **game card's dump (XCI)**, the same way (its "secure" partition's NCAs; an update on the same card is laid over the
@@ -113,7 +117,8 @@ Starting it (lfs/lfs_run.c, after nx2-layered's launcher, whose code it shares):
    in the title's main.npdm; and the folder's `ngc-sdk.nso`, when it has one, goes in as `exefs/sdk` (the game's own kept as
    `sdk.nx2`). Put back takes these out again;
 4. the title's saves are copied to the card the first time (`sdmc:/nx2/.donor-saves/`, shared with nx2-layered), and each user's
-   is given the game's from `lfs-save/<user>/`;
+   is given the game's from `lfs-save/<user>/`; the game's `aoc/` folder is written into the stand-in module, which answers the
+   game's add-on content service with it and serves its data from the card (nothing is installed);
 5. the system is asked to start the title, and the menu ends.
 
 The next start of nx2-flow puts it all back: the game folder's files moved home, the copies deleted, the game's saves copied to
@@ -154,7 +159,7 @@ Written by the menu, read by the loader. A key that is absent or empty means the
 | `memory` | MB the game is told of (2048 to 8992). **Advanced** | decided by the loader |
 | `room` | MB the loader keeps for itself while it opens the game (128 to 2048); what the game turns out not to need of it is given back to the game. **Advanced** | 1024 |
 | `modules` | `whole`: no module is merged with another; `merge`: all that may be are. **Advanced**, by hand: the menu has no row for it | merged only when the game needs the places |
-| `dlc` | `off`: the add-on content the NUP file holds is not given to the game. By hand: the menu has no row for it | given |
+| `dlc` | `off`: the added content unpacked in the game's `aoc/` isn't given to the game (the menu's row, Added content) | given |
 | `start` | `layered` or `loader`: how a NUP file starts (a game folder and an NSP file start through LayeredFS only) | menu.cfg's |
 | `donor` | the title it runs in place of through LayeredFS: `current` (the title the menu is opened over), `random`, or a title id | automatic |
 | `self` | `off`: it never runs in place of its own installed copy | it may |

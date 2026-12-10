@@ -136,7 +136,8 @@ The first time, the menu asks **Unpack it for LayeredFS?**
 1. It says how much room the game folder takes. It needs that much free, besides the file.
 2. **A** (Unpack) starts. A bar shows how far it got, the speed, and the time left. **B** stops it (what was unpacked is
    deleted, the file stays).
-3. When the folder is whole, the file is deleted. For a NUP file, its added content goes with it. A dump of a card with
+3. When the folder is whole, the file is deleted. For a NUP file, its added content is unpacked into the folder's `aoc/` first,
+   and is served from the card. A dump of a card with
    several games is kept.
 4. The new game folder is selected. Press **A** to start it.
 
