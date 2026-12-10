@@ -23,6 +23,38 @@
 
 u32 nx2_ro_kernel;
 static u32 loaded;
+static u64 ro_addrs[32];
+
+static void ro_track_add(u64 at) {
+    if (!at) return;
+    for (u32 k = 0; k < 32; k++)
+        if (!ro_addrs[k]) {
+            ro_addrs[k] = at;
+            return;
+        }
+}
+static void ro_track_del(u64 at) {
+    if (!at) return;
+    for (u32 k = 0; k < 32; k++)
+        if (ro_addrs[k] == at) ro_addrs[k] = 0;
+}
+void nx2_ro_unload_all(void) {
+    const Handle ready = smGetServiceOverride(smEncodeName("ldr:ro"));
+    if (ready == INVALID_HANDLE) return;
+    Service ro;
+    serviceCreate(&ro, ready);
+    ro.own_handle = 0;
+    for (u32 k = 0; k < 32; k++) {
+        if (!ro_addrs[k]) continue;
+        const struct {
+            u64 pid, address;
+        } in = {0, ro_addrs[k]};
+        const Result rc = serviceDispatchIn(&ro, 1, in, .in_send_pid = true);
+        nx2_log("[mpa] unloaded dynamic NRO at %x: %x\n", ro_addrs[k], (u64)rc);
+        ro_addrs[k] = 0;
+    }
+    loaded = 0;
+}
 
 static u32 rd(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
 static u64 rd8(const u8 *p) { return (u64)rd(p) | (u64)rd(p + 4) << 32; }
@@ -59,11 +91,14 @@ int nx2_ro_ipc(u8 *m, const u8 *q, u32 cmd, const char *module, u64 off) {
     const u8 *a = nx2_ro_kernel ? NULL : answered(m, &result);
     if (cmd == 0) {  // LoadNro(image, size, bss, bss size): where it was put
         const u32 n = result ? __atomic_load_n(&loaded, __ATOMIC_RELAXED) : __atomic_add_fetch(&loaded, 1, __ATOMIC_RELAXED);
+        const u64 put_at = a && !result ? rd8(a) : 0;
+        if (put_at) ro_track_add(put_at);
         nx2_log("[ro] a module of %x bytes (at %p) loaded for the game, from %s+%x: kernel %x, result %x%s; it is at %x; %u loaded now\n", a2, a1, module, off,
                 (u64)nx2_ro_kernel, (u64)result, result == 0xE16 ? " (REFUSED: kaiHEN maps eight images for a program, this port's and the game's own kept whole among them)" : "",
-                a && !result ? rd8(a) : 0, (u64)n);
+                put_at, (u64)n);
     } else if (cmd == 1) {  // UnloadNro(where it is)
         const u32 n = result ? __atomic_load_n(&loaded, __ATOMIC_RELAXED) : __atomic_sub_fetch(&loaded, 1, __ATOMIC_RELAXED);
+        if (!result) ro_track_del(a1);
         nx2_log("[ro] the module at %x unloaded: kernel %x, result %x; %u loaded now\n", a1, (u64)nx2_ro_kernel, (u64)result, (u64)n);
     } else {
         nx2_log("[ro] ldr:ro command %u, from %s+%x: sent on the ready session: kernel %x, result %x\n", (u64)cmd, module, off, (u64)nx2_ro_kernel, (u64)result);

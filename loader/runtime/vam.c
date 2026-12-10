@@ -161,3 +161,14 @@ void *nx2_vam_override(const char *name) {
         }
     return NULL;
 }
+
+#ifdef NX2_LOADER
+void nx2_vam_reset(void) {
+    nx2_vam = 0;
+    pool_base = 0;
+    pool_size = 0;
+    count = 0;
+    mapped = 0;
+    __atomic_store_n(&lock_word, 0, __ATOMIC_RELEASE);
+}
+#endif

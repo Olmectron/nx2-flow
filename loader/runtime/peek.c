@@ -116,3 +116,11 @@ void *nx2_peek_override(const char *name) {
     if (!strcmp(name, READ_FILE)) return read_file;
     return NULL;
 }
+
+#ifdef NX2_LOADER
+void nx2_peek_reset(void) {
+    real_open = real_abort = real_query = real_read = NULL;
+    dump_next = 0;
+    __atomic_store_n(&compared_n, 0, __ATOMIC_RELEASE);
+}
+#endif

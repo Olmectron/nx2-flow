@@ -29,6 +29,9 @@ void nx2_log(const char *fmt, ...);
 void nx2_log_flush(void);
 extern char nx2_svc_entry[];
 
+static u64 whole_mapped[16];
+static unsigned whole_mapped_count;
+
 int nx2_map_modules(void) {
     const u64 page = 0x1000;
     const Handle session = smGetServiceOverride(smEncodeName("ldr:ro"));
@@ -145,6 +148,7 @@ int nx2_map_modules(void) {
             nx2_log_flush();
             return -1;
         }
+        if (whole_mapped_count < 16) whole_mapped[whole_mapped_count++] = at;
         m->text = (u8 *)at + shift, m->data = m->text + m->data_off;
         nx2_log("[load] %s: whole, at %p (its image at %p): code %x bytes, read-only data from %x, data from %x, bss from %x, ends at %x; %u system calls\n", m->name,
                 (u64)m->text, at, im->ro_off, im->ro_off, m->data_off, rw_end, m->end, (u64)im->nsvcs);
@@ -191,6 +195,28 @@ int nx2_map_modules(void) {
     }
     return 0;
 }
+
+void nx2_unmap_modules(void) {
+    const Handle session = smGetServiceOverride(smEncodeName("ldr:ro"));
+    if (session == INVALID_HANDLE) return;
+    Service ro;
+    serviceCreate(&ro, session);
+    ro.own_handle = 0;
+    for (unsigned k = whole_mapped_count; k-- > 0;) {
+        if (!whole_mapped[k]) continue;
+        const struct {
+            u64 pid, address;
+        } in = {0, whole_mapped[k]};
+        const Result rc = serviceDispatchIn(&ro, 1, in, .in_send_pid = true);
+        nx2_log("[mpa] unmap whole module %u at %p -> %x\n", (u64)k, whole_mapped[k], (u64)rc);
+        whole_mapped[k] = 0;
+    }
+    whole_mapped_count = 0;
+#ifdef NX2_LOADER
+    nx2_merge_unmap(&ro);
+#endif
+}
 #else
 int nx2_map_modules(void) { return -1; }
+void nx2_unmap_modules(void) {}
 #endif

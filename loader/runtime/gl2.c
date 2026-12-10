@@ -52,21 +52,21 @@ void nx2_host_capture(void) {
 // isn't known. The SDK keeps it in its record of the thread (nn::os::GetCurrentThread), where isn't looked up: the record is
 // searched for one of the handles the kernel gave the game's threads (svc.c keeps them) or the main thread's, once per thread.
 u32 nx2_main_handle;
+static void *(*gl_current_thread)(void);
+static struct {
+    const void *record;
+    u32 handle;
+} gl_known_threads[128];
+static u32 gl_known_count;
 u32 nx2_thread_handle(void) {
     extern u32 nx2_threads[96];
-    static void *(*current)(void);
-    static struct {
-        const void *record;
-        u32 handle;
-    } known[128];
-    static u32 known_count;
     if (!nx2_threads[0]) return 0;  // (the game hasn't made a thread yet: the SDK may not be ready to be asked)
-    if (!current) current = (void *(*)(void))nx2_symbol("_ZN2nn2os16GetCurrentThreadEv");
-    const u32 *record = current ? current() : NULL;
+    if (!gl_current_thread) gl_current_thread = (void *(*)(void))nx2_symbol("_ZN2nn2os16GetCurrentThreadEv");
+    const u32 *record = gl_current_thread ? gl_current_thread() : NULL;
     if (!record) return 0;
-    const u32 count = __atomic_load_n(&known_count, __ATOMIC_ACQUIRE);
+    const u32 count = __atomic_load_n(&gl_known_count, __ATOMIC_ACQUIRE);
     for (u32 k = 0; k < count && k < 128; k++)
-        if (known[k].record == record) return known[k].handle;
+        if (gl_known_threads[k].record == record) return gl_known_threads[k].handle;
     u32 handle = 0;
     for (u32 i = 0; i < 0x1C0 / 4 && !handle; i++) {
         const u32 v = record[i];
@@ -75,9 +75,9 @@ u32 nx2_thread_handle(void) {
         for (u32 k = 0; k < 96 && !handle; k++)
             if (nx2_threads[k] == v) handle = v;
     }
-    const u32 at = __atomic_fetch_add(&known_count, 1, __ATOMIC_ACQ_REL);
-    if (at < 128) known[at].handle = handle, known[at].record = record;
-    else __atomic_store_n(&known_count, 128, __ATOMIC_RELEASE);
+    const u32 at = __atomic_fetch_add(&gl_known_count, 1, __ATOMIC_ACQ_REL);
+    if (at < 128) gl_known_threads[at].handle = handle, gl_known_threads[at].record = record;
+    else __atomic_store_n(&gl_known_count, 128, __ATOMIC_RELEASE);
     return handle;
 }
 
@@ -943,4 +943,18 @@ void *nx2_override(const char *name) {
     return NULL;
 #endif
 }
+
+#ifdef NX2_LOADER
+void nx2_gl_reset(void) {
+    gl_current_thread = NULL;
+    __atomic_store_n(&gl_known_count, 0, __ATOMIC_RELEASE);
+    memset(gl_known_threads, 0, sizeof gl_known_threads);
+    host_count = 0;
+    real_first_block = NULL;
+    real_initialize_mutex = NULL;
+    real_vsnprintf = NULL;
+    real_create_thread = NULL;
+    real_get_save_data_size = NULL;
+}
+#endif
 #endif

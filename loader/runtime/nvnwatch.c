@@ -136,10 +136,10 @@ static void *get_watched(void *device, const char *name) {
     return (void *)entries[k];
 }
 
+static Loader real_loader;
 static void *loader_watched(const char *name) {
-    static Loader real;
-    if (!real) real = (Loader)nx2_symbol("nvnBootstrapLoader");
-    void *p = real ? real(name) : NULL;
+    if (!real_loader) real_loader = (Loader)nx2_symbol("nvnBootstrapLoader");
+    void *p = real_loader ? real_loader(name) : NULL;
     nx2_log("[nvn] the game's own driver is asked for %s: %p\n", name, (u64)p);
     if (p && !strcmp(name, "nvnDeviceGetProcAddress")) {
         real_get = (GetProc)p;
@@ -147,6 +147,17 @@ static void *loader_watched(const char *name) {
     }
     return p;
 }
+
+#ifdef NX2_LOADER
+void nx2_nvn_watch_reset(void) {
+    real_loader = NULL;
+    real_get = NULL;
+    nogpu = 0;
+    watched_count = 0;
+    memset(watched, 0, sizeof watched);
+    nx2_nvn_ring_in = 0;
+}
+#endif
 
 // (gl2.c asks, for a game whose graphics are its own SDK's)
 void *nx2_nvn_watch(const char *name) {

@@ -12,6 +12,7 @@
 // modules of its own as it runs, has the ones that needn't be whole made into one image here (merge.c), as a port has them made
 // part of its own code on a computer; a game with more than seven that have to be whole still needs a port.
 #ifdef NX2_LOADER
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +50,8 @@ int nx2_game_startup_user_account = -1;
 Nx2Module nx2_modules[MODULES];
 Nx2Image nx2_images[MODULES];
 unsigned nx2_module_count;
+u32 nx2_mpa_program;
+s32 nx2_mpa_prev_program = -1;
 int nx2_whole;
 static char home[40] = "/nx2-flow/unknown";
 static char module_names[MODULES][12];
@@ -308,6 +311,12 @@ void *nx2_big_alloc(u64 size, int low) {
     __atomic_store_n(&pieces_lock, 0, __ATOMIC_RELEASE);
     return (void *)at;
 }
+void nx2_big_reset(void) {
+    nx2_spin_lock(&pieces_lock);
+    npieces = 0;
+    __atomic_store_n(&pieces_lock, 0, __ATOMIC_RELEASE);
+}
+
 void nx2_big_free(void *p) {
     if (!p) return;
     if (!nx2_big_size || (u64)p < (u64)nx2_big_at || (u64)p >= (u64)nx2_big_at + nx2_big_size) {
@@ -960,6 +969,7 @@ static u32 unpacked_lock, asking_lock;
 static volatile u32 asked_rom, asked_file = NONE, asked_state, asked_rc;  // (state: 0 nothing asked, 1 asked, 2 done)
 static Thread unpacker;
 static int unpacker_up;
+static volatile u32 unpacker_quit;
 static void take(u32 *lock) {
     nx2_spin_lock(lock);
 }
@@ -1052,7 +1062,7 @@ static void unpack_one(u32 rom_idx, u32 file) {
 }
 static void unpacker_main(void *arg) {
     (void)arg;
-    for (;;) {
+    while (!__atomic_load_n(&unpacker_quit, __ATOMIC_ACQUIRE)) {
         if (__atomic_load_n(&asked_state, __ATOMIC_ACQUIRE) == 1) {
             unpack_one(asked_rom, asked_file);
             __atomic_store_n(&asked_state, 2, __ATOMIC_RELEASE);
@@ -1500,27 +1510,319 @@ int nx2_nup_meta_startup_user_account(const u8 *meta, u64 meta_size, int first_f
     return 0;
 }
 
+// Multi-program target table populated on the host main thread during initial startup (program 0).
+// Read lock-free from game threads in nx2_game_has_program() without touching libc or the filesystem.
+#define MPA_MAX_PROGRAMS 16
+static struct {
+    u8 mode;  // 0 = absent, 1 = embedded package in base NUP, 2 = external sibling NUP (e.g. kaidumpz [Program1].nup)
+    char path[FS_MAX_PATH];
+} mpa_programs[MPA_MAX_PROGRAMS];
+static u64 mpa_base_title;
+static char mpa_base_display_version[16];
+static s64 mpa_base_save_data_size, mpa_base_save_journal_size;
+static int mpa_base_startup_user_account = -1;
+
+static int ascii_lower(int c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; }
+
+static const char *find_ci(const char *hay, const char *needle) {
+    if (!hay || !needle || !*needle) return NULL;
+    for (; *hay; hay++) {
+        const char *a = hay, *b = needle;
+        while (*a && *b && ascii_lower((unsigned char)*a) == ascii_lower((unsigned char)*b)) a++, b++;
+        if (!*b) return hay;
+    }
+    return NULL;
+}
+
+static int ends_with_ci(const char *s, const char *suf) {
+    const size_t sl = strlen(s), fl = strlen(suf);
+    if (sl < fl) return 0;
+    for (size_t i = 0; i < fl; i++)
+        if (ascii_lower((unsigned char)s[sl - fl + i]) != ascii_lower((unsigned char)suf[i])) return 0;
+    return 1;
+}
+
+static int peek_parts_read(FsFile *files, const u64 *sizes, int nparts, u64 at, u8 *to, u64 len) {
+    u64 off = 0;
+    for (int k = 0; k < nparts && len; k++) {
+        if (at >= off + sizes[k]) {
+            off += sizes[k];
+            continue;
+        }
+        const u64 in = at - off;
+        const u64 take = sizes[k] - in < len ? sizes[k] - in : len;
+        u64 got = 0;
+        if (R_FAILED(fsFileRead(&files[k], (s64)in, to, take, FsReadOption_None, &got)) || got != take) return -1;
+        at += take, to += take, len -= take;
+        off += sizes[k];
+    }
+    return len ? -1 : 0;
+}
+
+// Lightweight probe of a candidate NUP file (or split NUP parts/folder): reads only the 0x80 superblock,
+// TOC header + first package record (0x70 bytes), and optionally the NPDM TLV if package 0's title_id lacks a program index.
+static int nup_peek_info(const char *path, u64 *out_title, u8 *out_kind, int *out_has_exefs) {
+    FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
+    if (!sd || !path || !*path) return 0;
+    static NupPart found[NUP_PARTS_MAX];
+    static FsFile files[NUP_PARTS_MAX];
+    static u64 sizes[NUP_PARTS_MAX];
+    static char inner[FS_MAX_PATH];
+    int count = nup_parts_find(path, found, NUP_PARTS_MAX);
+    if (count < 1) {
+        struct stat st;
+        if (stat(path, &st) || S_ISDIR(st.st_mode)) return 0;
+        count = 1;
+        if (snprintf(found[0].path, sizeof found[0].path, "%s", path) >= (int)sizeof found[0].path) return 0;
+    }
+    int opened = 0;
+    u64 total = 0;
+    for (int k = 0; k < count; k++) {
+        const char *colon = strchr(found[k].path, ':');
+        if (snprintf(inner, sizeof inner, "%s", colon ? colon + 1 : found[k].path) >= (int)sizeof inner) break;
+        if (R_FAILED(fsFsOpenFile(sd, inner, FsOpenMode_Read, &files[k]))) break;
+        s64 sz = 0;
+        fsFileGetSize(&files[k], &sz);
+        sizes[k] = sz > 0 ? (u64)sz : 0;
+        total += sizes[k];
+        opened++;
+    }
+    int ok = 0;
+    if (opened == count && total >= 0xF0) {
+        u8 head[0x80];
+        if (!peek_parts_read(files, sizes, opened, 0, head, sizeof head) && !memcmp(head, "NUP\x01", 4)) {
+            const u64 toc_at = r64(head + 8), toc_sz = r64(head + 16);
+            const u32 npkgs = r32(head + 0x48);
+            if (npkgs >= 1 && toc_sz >= 0x70 && toc_at <= total && toc_sz <= total - toc_at) {
+                u8 toc0[0x70];
+                if (!peek_parts_read(files, sizes, opened, toc_at, toc0, sizeof toc0) && !memcmp(toc0, "TOC\x01", 4)) {
+                    const u8 *p0 = toc0 + 0x30;
+                    u64 tid = r64(p0);
+                    const u32 exefs = r32(p0 + 12);
+                    const u8 kind = p0[24];
+                    const u64 meta_at = r64(p0 + 0x20);
+                    const u32 meta_sz = r32(p0 + 0x28);
+                    // If package 0's title_id is 0 or omits the low program index byte, peek NPDM TLV for ACI0 ProgramId.
+                    if ((!tid || !(tid & 0xFF)) && meta_sz >= 0x90 && meta_at <= total && meta_sz <= total - meta_at) {
+                        u8 mbuf[4096];
+                        const u32 take = meta_sz < sizeof mbuf ? meta_sz : (u32)sizeof mbuf;
+                        if (!peek_parts_read(files, sizes, opened, meta_at, mbuf, take)) {
+                            for (u32 at = 0; at + 8 <= take;) {
+                                const u32 tsz = r32(mbuf + at + 4);
+                                if (tsz > take - (at + 8)) break;
+                                if (tsz >= 0x80 && !memcmp(mbuf + at + 8, "META", 4)) {
+                                    const u8 *npdm = mbuf + at + 8;
+                                    const u32 aci_off = r32(npdm + 0x70), aci_sz = r32(npdm + 0x74);
+                                    if (aci_sz >= 0x20 && aci_off <= tsz && aci_sz <= tsz - aci_off && !memcmp(npdm + aci_off, "ACI0", 4)) {
+                                        const u64 pid = r64(npdm + aci_off + 0x10);
+                                        if (pid) tid = pid;
+                                    }
+                                    break;
+                                }
+                                at += 8 + tsz;
+                            }
+                        }
+                    }
+                    if (out_title) *out_title = tid;
+                    if (out_kind) *out_kind = kind;
+                    if (out_has_exefs) *out_has_exefs = exefs != NONE;
+                    ok = 1;
+                }
+            }
+        }
+    }
+    for (int k = 0; k < opened; k++) fsFileClose(&files[k]);
+    return ok;
+}
+
+static void mpa_try_register_external(u32 idx, const char *candidate, const char *how, int strict_idx) {
+    if (idx < 1 || idx >= MPA_MAX_PROGRAMS || mpa_programs[idx].mode) return;
+    u64 tid = 0;
+    u8 kind = 0;
+    int has_exefs = 0;
+    if (!nup_peek_info(candidate, &tid, &kind, &has_exefs) || !has_exefs || kind > 1) return;
+    const u64 base_hi = mpa_base_title & ~0x8FFull;
+    if (base_hi && tid && (tid & ~0x8FFull) != base_hi) return;
+    if (strict_idx && (u32)(tid & 0xFF) != idx) return;
+    mpa_programs[idx].mode = 2;
+    snprintf(mpa_programs[idx].path, sizeof mpa_programs[idx].path, "%s", candidate);
+    nx2_log("[mpa] program %u available: %s %s (title=%16x)\n", (u64)idx, how, candidate, tid);
+}
+
+void nx2_mpa_scan_programs(const char *base_path) {
+    memset(mpa_programs, 0, sizeof mpa_programs);
+    mpa_base_title = nx2_game_title_id;
+    snprintf(mpa_base_display_version, sizeof mpa_base_display_version, "%s", nx2_game_display_version);
+    mpa_base_save_data_size = nx2_game_save_data_size;
+    mpa_base_save_journal_size = nx2_game_save_journal_size;
+    mpa_base_startup_user_account = nx2_game_startup_user_account;
+    if (!base_path || !*base_path) return;
+
+    mpa_programs[0].mode = 1;
+    snprintf(mpa_programs[0].path, sizeof mpa_programs[0].path, "%s", base_path);
+
+    // 1. Embedded sub-programs inside the opened NUP container (kind 5, kind 3, or extra kind 0 with program index > 0).
+    if (nup.toc) {
+        const u64 base_hi = mpa_base_title & ~0x8FFull;
+        for (u32 k = 0; k < nup.npackages; k++) {
+            const Package p = nup_package(k);
+            if (p.exefs == NONE || nup_find(p.exefs, "main") < 0) continue;
+            const u32 idx = (u32)(p.title & 0xFF);
+            if (idx < 1 || idx >= MPA_MAX_PROGRAMS || mpa_programs[idx].mode) continue;
+            const int same_fam = !base_hi || (p.title & ~0x8FFull) == base_hi;
+            const int is_sub = p.kind == 5 || (p.kind == 3 && same_fam) || (p.kind == 0 && base_hi && same_fam);
+            if (!is_sub) continue;
+            mpa_programs[idx].mode = 1;
+            snprintf(mpa_programs[idx].path, sizeof mpa_programs[idx].path, "%s", base_path);
+            nx2_log("[mpa] program %u available: embedded in %s (kind=%u, title=%16x)\n", (u64)idx, base_path, (u64)p.kind, p.title);
+        }
+    }
+
+    // 2. Sibling NUPs in the same directory as base_path (e.g. kaidumpz: "Game [TitleID] [Program0].nup" + "... [Program1].nup").
+    static char cand[FS_MAX_PATH], container[FS_MAX_PATH], dir[FS_MAX_PATH];
+    snprintf(container, sizeof container, "%s", base_path);
+    // If launched via a nameless split part (".../Game.nup/00"), step up to the split container folder first.
+    {
+        char *sl = strrchr(container, '/');
+        if (sl && sl[1] >= '0' && sl[1] <= '9' && (!sl[2] || (sl[2] >= '0' && sl[2] <= '9' && !sl[3]))) *sl = 0;
+    }
+    const char *p0_tag = find_ci(container, "[Program0]");
+    if (p0_tag) {
+        const size_t pre = (size_t)(p0_tag - container);
+        const char *post = p0_tag + 10;
+        for (u32 idx = 1; idx < MPA_MAX_PROGRAMS; idx++) {
+            if (mpa_programs[idx].mode) continue;
+            if (snprintf(cand, sizeof cand, "%.*s[Program%u]%s", (int)pre, container, (unsigned)idx, post) < (int)sizeof cand)
+                mpa_try_register_external(idx, cand, "sibling", 0);
+        }
+    } else if (ends_with_ci(container, ".nup")) {
+        const size_t stem = strlen(container) - 4;
+        for (u32 idx = 1; idx < MPA_MAX_PROGRAMS; idx++) {
+            if (mpa_programs[idx].mode) continue;
+            if (snprintf(cand, sizeof cand, "%.*s [Program%u].nup", (int)stem, container, (unsigned)idx) < (int)sizeof cand)
+                mpa_try_register_external(idx, cand, "sibling", 0);
+        }
+    }
+
+    // Fallback directory scan for sibling NUPs whose name contains the title's 14-hex prefix or "[Program".
+    snprintf(dir, sizeof dir, "%s", container);
+    char *slash = strrchr(dir, '/');
+    if (slash && slash > dir) {
+        *slash = 0;
+        char prefix14[15];
+        static const char hex[] = "0123456789abcdef";
+        for (int k = 0; k < 14; k++) prefix14[k] = hex[(mpa_base_title >> (60 - 4 * k)) & 15];
+        prefix14[14] = 0;
+        DIR *dp = opendir(dir);
+        if (dp) {
+            struct dirent *de;
+            while ((de = readdir(dp)) != NULL) {
+                const char *name = de->d_name;
+                if (name[0] == '.') continue;
+                if (!ends_with_ci(name, ".nup") && !ends_with_ci(name, ".nup.part00") && !ends_with_ci(name, ".nup.00")) continue;
+                if (!find_ci(name, "[Program") && !(mpa_base_title && find_ci(name, prefix14))) continue;
+                if (snprintf(cand, sizeof cand, "%s/%s", dir, name) >= (int)sizeof cand) continue;
+                if (!strcmp(cand, container) || !strcmp(cand, base_path)) continue;
+                u64 tid = 0;
+                u8 kind = 0;
+                int has_exefs = 0;
+                if (!nup_peek_info(cand, &tid, &kind, &has_exefs) || !has_exefs || kind > 1) continue;
+                const u64 base_hi = mpa_base_title & ~0x8FFull;
+                const u32 idx = (u32)(tid & 0xFF);
+                if (base_hi && (tid & ~0x8FFull) == base_hi && idx >= 1 && idx < MPA_MAX_PROGRAMS && !mpa_programs[idx].mode) {
+                    mpa_programs[idx].mode = 2;
+                    snprintf(mpa_programs[idx].path, sizeof mpa_programs[idx].path, "%s", cand);
+                    nx2_log("[mpa] program %u available: sibling %s (title=%16x)\n", (u64)idx, cand, tid);
+                }
+            }
+            closedir(dp);
+        }
+    }
+}
+
+int nx2_game_has_program(u32 index) {
+    return index < MPA_MAX_PROGRAMS && mpa_programs[index].mode != 0;
+}
+
+const char *nx2_mpa_program_path(u32 index) {
+    if (index >= MPA_MAX_PROGRAMS || !mpa_programs[index].mode) return NULL;
+    return mpa_programs[index].path;
+}
+
+void nx2_game_close(void) {
+    if (unpacker_up) {
+        __atomic_store_n(&unpacker_quit, 1, __ATOMIC_RELEASE);
+        threadWaitForExit(&unpacker);
+        threadClose(&unpacker);
+        unpacker_up = 0;
+    }
+    __atomic_store_n(&unpacker_quit, 0, __ATOMIC_RELEASE);
+    asked_rom = 0, asked_file = NONE, asked_state = 0, asked_rc = 0;
+    for (int k = 0; k < UNPACKED; k++) unpacked[k].rom = 0, unpacked[k].file = NONE, unpacked[k].bytes = NULL, unpacked[k].size = 0, unpacked[k].age = 0, unpacked[k].held = 0;
+    unpacked_total = 0, unpacked_clock = 0;
+    for (int k = 0; k < OPEN; k++) {
+        if (kept[k].open) {
+            nx2_fs_file_close(&kept[k].file);
+            kept[k].open = 0;
+        }
+    }
+    kept_clock = 0;
+    for (u32 k = 0; k < nup.nparts; k++) fsFileClose(&nup.parts[k].file);
+    memset(&nup, 0, sizeof nup);
+    for (u32 k = 0; k < nx2_module_count && k < MODULES; k++) {
+        if (nx2_images[k].svcs) free((void *)nx2_images[k].svcs);
+    }
+    memset(nx2_modules, 0, sizeof nx2_modules);
+    memset(nx2_images, 0, sizeof nx2_images);
+    nx2_module_count = 0;
+    nx2_whole = 0;
+    memset(roms, 0, sizeof roms);
+    rom_count = 0;
+    memset(&lz4b_cache, 0, sizeof lz4b_cache);
+    nx2_game_mb = 8192, nx2_game_room_mb = 400, nx2_game_apart_mb = 0, nx2_game_fixed_mb = 0, nx2_game_auto_heaps = 0;
+    nx2_game_remote_mb = 0, nx2_game_sysres_kb = 0, nx2_game_stack_bytes = 0, nx2_game_cfg_mb = 0;
+    nx2_game_startup_user_account = -1, nx2_told_from = 0;
+    nx2_big_reset();
+}
+
 // 0: the game of this NUP file is ready to be started: its modules unpacked, its files' image made, its folder there.
 int nx2_game_open(const char *path) {
     if (nup_open(path)) return -1;
-    // the packages that make the game: its own, then its updates by their versions; and any add-on content (kind 2) by index and version
-    u32 layers[16], count = 0;
+    // the packages that make the game: its own, then its updates by their versions; embedded sub-programs (kind 3 / 5 / extra kind 0) for MPA; and add-on content (kind 2) by index and version
+    const int mpa_ext = nx2_mpa_program > 0 && nx2_mpa_program < MPA_MAX_PROGRAMS && mpa_programs[nx2_mpa_program].mode == 2;
+    const int use_sub = nx2_mpa_program > 0 && !mpa_ext;
+    u32 base_layers[16], base_count = 0;
+    u32 sub_layers[16], sub_count = 0;
     u32 aoc_pkgs[NX2_AOC_MAX * 2], aoc_pkg_count = 0;
     u64 base_title = 0, update_title = 0;
     u32 update_title_ver = 0;
     for (u32 k = 0; k < nup.npackages; k++) {
         const Package p = nup_package(k);
-        if (p.kind <= 1) {
-            if (count >= 16) continue;
-            u32 at = count++;
+        const u64 base_hi = base_title & ~0x8FFull;
+        const int same_fam = !base_hi || (p.title & ~0x8FFull) == base_hi;
+        const int extra_kind0_sub = p.kind == 0 && base_count > 0 && base_hi && same_fam && (u32)(p.title & 0xFF) > 0;
+        if (p.kind <= 1 && !extra_kind0_sub) {
+            if (base_count >= 16) continue;
+            u32 at = base_count++;
             for (; at; at--) {  // (kept in order: the game first, an update after any of an earlier version)
-                const Package before = nup_package(layers[at - 1]);
+                const Package before = nup_package(base_layers[at - 1]);
                 if (before.kind < p.kind || (before.kind == p.kind && before.version <= p.version)) break;
-                layers[at] = layers[at - 1];
+                base_layers[at] = base_layers[at - 1];
             }
-            layers[at] = k;
+            base_layers[at] = k;
             if (!p.kind && !base_title && p.title) base_title = p.title;
             else if (p.kind == 1 && p.title && (!update_title || p.version >= update_title_ver)) update_title = p.title, update_title_ver = p.version;
+        } else if (p.kind == 5 || (p.kind == 3 && same_fam) || extra_kind0_sub) {
+            if (use_sub && (u32)(p.title & 0xFF) == nx2_mpa_program) {
+                if (sub_count >= 16) continue;
+                u32 at = sub_count++;
+                for (; at; at--) {
+                    const Package before = nup_package(sub_layers[at - 1]);
+                    if (before.version <= p.version) break;
+                    sub_layers[at] = sub_layers[at - 1];
+                }
+                sub_layers[at] = k;
+            }
         } else if (p.kind == 2) {
             const u32 index = (u32)(p.title & 0xFFF);
             if (!index) {
@@ -1538,8 +1840,13 @@ int nx2_game_open(const char *path) {
             aoc_pkgs[at] = k;
         }
     }
+    const u32 *layers = use_sub ? sub_layers : base_layers;
+    const u32 count = use_sub ? sub_count : base_count;
     if (!count) {
-        nx2_log("[game] no game in that NUP file (its %u packages are of other kinds)\n", (u64)nup.npackages);
+        if (nx2_mpa_program > 0)
+            nx2_log("[game] no sub-program %u in that NUP file (%u packages total)\n", (u64)nx2_mpa_program, (u64)nup.npackages);
+        else
+            nx2_log("[game] no game in that NUP file (its %u packages are of other kinds)\n", (u64)nup.npackages);
         return -1;
     }
 
@@ -1604,7 +1911,9 @@ int nx2_game_open(const char *path) {
         }
     }
 
-    const u64 title = nx2_resolve_title_id(base_title, update_title, npdm_pid);
+    // Keep the base program's title ID and /nx2-flow/<titleid> folder across MPA switches (including external sibling NUPs)
+    // so save data, TemporaryStorage, UserChannel, and log.txt are shared between Program 0 and Program 1+.
+    const u64 title = (nx2_mpa_program > 0 && mpa_base_title) ? mpa_base_title : nx2_resolve_title_id(base_title, update_title, npdm_pid);
     nx2_game_title_id = title;
     static const char hex[] = "0123456789abcdef";
     for (int k = 0; k < 16; k++) nx2_game_id[k] = hex[title >> (60 - 4 * k) & 15];
@@ -1616,6 +1925,10 @@ int nx2_game_open(const char *path) {
         snprintf(dir, sizeof dir, "sdmc:%s", home);
         mkdir(dir, 0777);
     }
+    if (nx2_mpa_program > 0)
+        nx2_log("[game] MPA: loading sub-program %u (prev %d) of %s (folder sdmc:%s)\n", (u64)nx2_mpa_program, (s64)nx2_mpa_prev_program, nx2_game_id, home);
+    else if (nx2_mpa_prev_program >= 0)
+        nx2_log("[game] MPA: returning to program 0 (prev %d) of %s (folder sdmc:%s)\n", (s64)nx2_mpa_prev_program, nx2_game_id, home);
     if (aoc_pkg_count)
         nx2_log("[game] %s: the game %s, of %u package(s) and %u add-on content package(s); its folder is sdmc:%s\n", path, nx2_game_id, (u64)count,
                 (u64)aoc_pkg_count, home);
@@ -1653,6 +1966,18 @@ int nx2_game_open(const char *path) {
                 nx2_nup_meta_display_version(meta, p.meta_size, nx2_game_display_version);
             nx2_big_free(meta);
         }
+        if (nx2_mpa_program > 0 && !nx2_game_display_version[0]) {
+            for (u32 k = base_count; k > 0 && !nx2_game_display_version[0]; k--) {
+                const Package p = nup_package(base_layers[k - 1]);
+                if (!p.meta_size || p.meta_size > (8u << 20) || p.meta_at > nup.size || p.meta_size > nup.size - p.meta_at) continue;
+                u8 *meta = nx2_big_alloc(p.meta_size, 0);
+                if (meta && !nup_read(p.meta_at, meta, p.meta_size))
+                    nx2_nup_meta_display_version(meta, p.meta_size, nx2_game_display_version);
+                nx2_big_free(meta);
+            }
+        }
+        if (nx2_mpa_program > 0 && !nx2_game_display_version[0] && mpa_base_display_version[0])
+            snprintf(nx2_game_display_version, sizeof nx2_game_display_version, "%s", mpa_base_display_version);
         if (nx2_game_display_version[0]) nx2_log("[game] display version from NUP: \"%s\"\n", nx2_game_display_version);
         // (the version as nx2-relink's tools name it when a dump shows none, "update 2" from the newest package's number: a
         // hook file made with them says that one, hook.c)
@@ -1697,6 +2022,30 @@ int nx2_game_open(const char *path) {
                 if ((nx2_game_save_data_size > 0 || nx2_game_save_journal_size > 0) && nx2_game_startup_user_account >= 0) break;
             }
         }
+        if (nx2_mpa_program > 0 && ((!nx2_game_save_data_size && !nx2_game_save_journal_size) || nx2_game_startup_user_account < 0)) {
+            for (u32 k = base_count; k-- > 0;) {
+                const Package p = nup_package(base_layers[k]);
+                if (!p.meta_size || p.meta_size > (8u << 20) || p.meta_at > nup.size || p.meta_size > nup.size - p.meta_at) continue;
+                u8 *block = nx2_big_alloc(p.meta_size, 0);
+                if (!block) continue;
+                if (!nup_read(p.meta_at, block, p.meta_size)) {
+                    int bf = nx2_nup_meta_first_fact(block, p.meta_size);
+                    if (bf < 0) bf = 0;
+                    if (!nx2_game_save_data_size && !nx2_game_save_journal_size)
+                        nx2_nup_meta_save_sizes(block, p.meta_size, bf, &nx2_game_save_data_size, &nx2_game_save_journal_size);
+                    if (nx2_game_startup_user_account < 0)
+                        nx2_nup_meta_startup_user_account(block, p.meta_size, bf, &nx2_game_startup_user_account);
+                }
+                nx2_big_free(block);
+                if ((nx2_game_save_data_size > 0 || nx2_game_save_journal_size > 0) && nx2_game_startup_user_account >= 0) break;
+            }
+        }
+        if (nx2_mpa_program > 0) {
+            if (!nx2_game_save_data_size && !nx2_game_save_journal_size)
+                nx2_game_save_data_size = mpa_base_save_data_size, nx2_game_save_journal_size = mpa_base_save_journal_size;
+            if (nx2_game_startup_user_account < 0)
+                nx2_game_startup_user_account = mpa_base_startup_user_account;
+        }
         if (nx2_game_save_data_size > 0 || nx2_game_save_journal_size > 0 || nx2_game_startup_user_account >= 0)
             nx2_log("[game] control.nacp: save data %u KB, journal %u KB, startup_user_account %d\n", (u64)nx2_game_save_data_size >> 10, (u64)nx2_game_save_journal_size >> 10, (s64)nx2_game_startup_user_account);
     }
@@ -1723,11 +2072,15 @@ int nx2_game_open(const char *path) {
             nx2_log("[game] the files of package %u couldn't be listed (no memory, or a table that doesn't hold together)\n", (u64)layers[k]);
             return -1;
         }
-        nx2_log("[game] files: %u of %s (version %u)%s\n", (u64)(roms[0].replaced + roms[0].added), p.kind ? "an update" : "the game", (u64)p.version,
+        nx2_log("[game] files: %u of %s (version %u)%s\n", (u64)(roms[0].replaced + roms[0].added),
+                (use_sub || p.kind == 3 || p.kind == 5) ? "a sub-program" : (p.kind ? "an update" : "the game"), (u64)p.version,
                 roms[0].replaced ? ", some in place of earlier ones" : "");
     }
     setting("modset", modset, sizeof modset);
-    {
+    if (nx2_mpa_program > 0) {
+        nx2_mods_code[0] = 0;
+        nx2_log("[mods] MPA sub-program %u: skipping base game mods and code hooks\n", (u64)nx2_mpa_program);
+    } else {
         char folder[FS_MAX_PATH], said[8];
         if (modset[0]) snprintf(folder, sizeof folder, "%s/modsets/%s", home, modset);
         else snprintf(folder, sizeof folder, "%s/mods", home);
