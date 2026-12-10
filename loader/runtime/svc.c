@@ -674,6 +674,31 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
         r[0] = 0;
         return;
     }
+    // Multi-program titles (e.g. Yakuza 0 Director's Cut arcade minigames) call nn::oe::ExecuteProgram, which sends
+    // IApplicationFunctions::ExecuteProgram (command 120, inputs: u32 ProgramSpecifyKind, u64 value). Forwarding it to
+    // the system asks Horizon to relaunch the donor title into a program index it does not have, causing Horizon to flag
+    // the donor title as corrupted and trigger a corrupt-data check. Keep it from the system and exit cleanly instead.
+    if (who[0] == 'a' && who[1] == 'p' && who[2] == 'p' && who[3] == 'l' && who[4] == 'e' && who[5] == 't' && q && cmd == 120 &&
+        (type == 4 || type == 6) && !(rd32(m) >> 16)) {
+        u64 b, bs;
+        const u8 *d = nx2_ipc_data(m, &b, &bs);
+        const u32 dom_cmd = d + 16 <= m + 0x100 ? d[0] : 0;
+        const u32 obj = d + 16 <= m + 0x100 ? rd32(d + 4) : 0;
+#ifdef __SWITCH2__
+        const u32 af = applet_funcs ? applet_funcs : nx2_preselected_app_funcs();
+#else
+        const u32 af = nx2_preselected_app_funcs();
+#endif
+        if (!af || (dom_cmd == 1 && obj == af)) {
+            const u32 spec_kind = q + 20 <= m + 0x100 ? rd32(q + 16) : 0;
+            const u64 spec_val = q + 32 <= m + 0x100 ? ((u64)rd32(q + 24) | (u64)rd32(q + 28) << 32) : 0;
+            nx2_log("[applet] the game asked to switch program (ExecuteProgram, kind %u, value %x): kept from the system so the donor title is not marked corrupted\n",
+                    (u64)spec_kind, spec_val);
+            nx2_crash("the game asked the console to switch to another program inside a multi-program title (nn::oe::ExecuteProgram, e.g. an arcade minigame or sub-mode). "
+                      "The loader does not support multi-program switching yet; the request was kept from the system so the title this was started over is not marked corrupted");
+            nx2_exit();
+        }
+    }
     // How long the game has been played, asked of the system by application id (the applet session's QueryApplicationPlayStatistics,
     // commands 110 and 111). The system answers only an application allowed to ask about that id, and the application is the one
     // this was started over: under one installed game a game was answered, under another it was refused
