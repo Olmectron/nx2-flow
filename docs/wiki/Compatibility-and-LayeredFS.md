@@ -125,7 +125,8 @@ The console knows the running game as the donor. So:
   - *At random*: any that fits and can start now.
   - *One title*: chosen from the list of titles that fit.
 - **May replace its own copy** (on by default): the game may run in place of its own installed copy. It then gets that copy's
-  installed update, added content and saves, which may not match the version on the card.
+  installed update, added content and saves, which may not match the version on the card. Unpacked added content of the game's
+  own folder (`aoc/`) needs the service stand-in, and is served in place of the donor's.
 - **A donor on a game card that isn't in** is set up all the same, and the menu says what to do: close this title (HOME, then X;
   don't take a card out before it is closed), insert the card, and start the donor from HOME. Opening nx2-flow again undoes it
   instead.
@@ -193,7 +194,7 @@ size and the free room, and unpacks it:
 
 | on the card | what the menu does |
 |---|---|
-| NUP file | unpacks the game and its updates into a folder; **added content is not kept**; then deletes the NUP file |
+| NUP file | unpacks the game and its updates into a folder, and its added content into the folder's `aoc/` (served from the card); then deletes the NUP file |
 | NSP file (a Switch game) | unpacks it with its update's NSP when that is beside it (title id ending in 800); then deletes both |
 | game card dump (`.xci`) | the same (an update on the card is laid over the game); a card with several games asks which one, and is kept |
 | game folder | nothing: it is read where it is |

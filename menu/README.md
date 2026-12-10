@@ -22,6 +22,8 @@ out. It is under the **GNU General Public License, version 2 or later**, as toro
   otherwise a case made of the icon the NUP file has and the game's name.
 - **A game's options** (`Y`):
   - the detailed log on or off (the empty file `debug` in the game's folder);
+  - **Service stand-in** and **Saves on the card**, and **Added content (DLC)**: the added content unpacked from the game's own
+    file is served from the card, or the game is told it has none;
   - which set of mods is laid over the game (`mods/`, or a folder of `modsets/`; `game.cfg`'s `modset`);
   - its **slots of saved data**: `default` is `save/`, the others are folders of `saves/`. The list says which is in use; a slot
     is picked (`game.cfg`'s `save`), an empty one made, the one in use copied into a new one, one deleted after a yes. A new

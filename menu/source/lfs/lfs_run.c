@@ -509,6 +509,13 @@ static void game_npdm(void) {
 // by default for a game of the earlier console, off for a native game and an enhanced edition: a native game closed with an
 // error as it started with the module in, with the saves on the card and without (2026-12-01), and started well without it.
 static int standin_fits(int kind) { return kind != 4; }
+// The game's added content on the card (its folder's aoc/: one folder an index, written by the extraction), or NULL: served by
+// the stand-in module; the donor's own are then shadowed (its list is answered, not the console's).
+static const char *aoc_dir(void) {
+    static char dir[400];
+    snprintf(dir, sizeof dir, "%s/aoc", G->home);
+    return exists(dir) ? dir : NULL;
+}
 static int game_services_missing(u64 donor, char *out, size_t size) {
     out[0] = 0;
     if (is_self(donor) || !game_sac[0]) return 0;
@@ -1047,7 +1054,8 @@ static int move_in(u64 folder_id, u64 donor, FlowState *s) {
             else if (G->saves)
                 say(G->sdsaves ? "saves: straight from the card needs kaiHEN 20261201 or later: swapped with the title's instead\n"
                                : "saves on the card: off (the game's options): swapped with the title's, as before\n");
-            saves_on_card = standin_in(at, STANDIN_NSO, title_services(donor), sv, G->title) == 2;
+            saves_on_card = standin_in(at, STANDIN_NSO, title_services(donor), sv, G->title, aoc_dir(), !G->dlc) == 2;
+            say("debug: dlc=%d aoc=%s standin=%d\n", G->dlc, aoc_dir() ? aoc_dir() : "(none)", G->standin);
             if (sv && !saves_on_card) say("saves: the module on the card can't serve them (an earlier one?): swapped with the title's instead\n");
         }
         else say(G->kind == 4 ? "the service stand-in isn't put in a 32-bit game (it is 64-bit code): a service the title doesn't allow is refused\n"

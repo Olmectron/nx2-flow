@@ -539,8 +539,9 @@ static const char *standin_allowed(const char *allowed, const char *game, char *
 // What a stand-in module is, told from its file: STANDIN_KNOWN, one this can put in (a plain NSO with the services' mark);
 // STANDIN_NATIVE, it loads in a native game too (its code's first word is the older modules' branch: a newer game's rtld takes
 // any other for the newer form, and a module with it closed such a game as it loaded, until nx2-flow 0.6.3 and nx2-layered
-// 0.3.2); STANDIN_SAVES, it can serve the saves from the card. 0: not one this knows. crc: the file's CRC-32, to tell it by.
-enum { STANDIN_KNOWN = 1, STANDIN_NATIVE = 2, STANDIN_SAVES = 4 };
+// 0.3.2); STANDIN_SAVES, it can serve the saves from the card; STANDIN_AOC, it can serve the game's added content from the
+// card. 0: not one this knows. crc: the file's CRC-32, to tell it by.
+enum { STANDIN_KNOWN = 1, STANDIN_NATIVE = 2, STANDIN_SAVES = 4, STANDIN_AOC = 8 };
 static int standin_look(const u8 *m, size_t size, u32 *crc) {
     u32 c = 0xFFFFFFFFu;
     for (size_t k = 0; k < size; k++) {
@@ -554,6 +555,8 @@ static int standin_look(const u8 *m, size_t size, u32 *crc) {
         if (!memcmp(m + k, "NX2STANDIN-SAC1", 16)) is |= STANDIN_KNOWN;
     for (size_t k = 0; k + 16 + 0x200 + 8 <= size && !(is & STANDIN_SAVES); k++)
         if (!memcmp(m + k, "NX2STANDIN-SAV1", 16)) is |= STANDIN_SAVES;
+    for (size_t k = 0; k + 0x2A0 <= size && !(is & STANDIN_AOC); k++)
+        if (!memcmp(m + k, "NX2STANDIN-AOC1", 16)) is |= STANDIN_AOC;
     if (!(is & STANDIN_KNOWN)) return 0;
     u32 flags, text, word;
     memcpy(&flags, m + 0xC, 4), memcpy(&text, m + 0x10, 4);
@@ -583,8 +586,11 @@ static int standin_file(const char *nso) {
 // too, it serves the game's own saves from there, through kaiHEN, so that the title's saves needn't be swapped with the
 // game's; a module that hasn't the place for it (an earlier one) leaves them to be swapped.
 // title: the game's own id, told to the module with the folder: a save asked by another program's id isn't served from it.
+// aoc: the game's added content on the card (a folder of one folder for each index, its RomFS in parts 00, 01, ... and a
+// marker .ok), or NULL; aoc_off: the game's DLC is turned off (game.cfg's dlc=off): the module is told the game's id and none.
 // Returns 0 when the module wasn't put in, 1 when it was, 2 when it was and it serves the saves from the card.
-static int standin_in(const char *at, const char *nso, const char *allowed, const char *saves, u64 title) {
+static int standin_in(const char *at, const char *nso, const char *allowed, const char *saves, u64 title, const char *aoc,
+                      int aoc_off) {
     static u8 m[0x10000];
     FILE *f = fopen(nso, "rb");
     if (!f) {
@@ -619,6 +625,50 @@ static int standin_in(const char *at, const char *nso, const char *allowed, cons
             memcpy(m + k + 16 + 0x200, &title, 8);  // (after the folder's 0x200 bytes)
         }
         break;
+    }
+    // (the added content, after its own mark: the folder (0x200 bytes, without "sdmc:"), then the game's id, how many, indexes)
+    static const char aoc_magic[16] = "NX2STANDIN-AOC1";
+    u16 aoc_index[64];
+    u32 aoc_count = 0;
+    DIR *aoc_list = aoc && !aoc_off ? opendir(aoc) : NULL;
+    for (struct dirent *e; aoc_list && (e = readdir(aoc_list)) && aoc_count < 64;) {
+        u32 index = 0, digits = 0;
+        for (; e->d_name[digits] && digits < 5; digits++) {
+            const char c = e->d_name[digits];
+            const int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+            if (v < 0) break;
+            index = index << 4 | (u32)v;
+        }
+        if (digits != 4 || e->d_name[4] || index > 0xFFF) continue;
+        char ok[400], first[400];
+        snprintf(ok, sizeof ok, "%s/%s/.ok", aoc, e->d_name), snprintf(first, sizeof first, "%s/%s/00", aoc, e->d_name);
+        if (exists(ok) && exists(first)) aoc_index[aoc_count++] = (u16)index;
+    }
+    if (aoc_list) closedir(aoc_list);
+    int aoc_set = 0;
+    for (size_t k = 0; k + 0x2A0 <= size; k++) {
+        if (memcmp(m + k, aoc_magic, 16)) continue;
+        memset(m + k + 16, 0, 0x2A0 - 16);
+        const char *dir = aoc && !strncmp(aoc, "sdmc:", 5) ? aoc + 5 : aoc;
+        if (aoc_off) {
+            memcpy(m + k + 0x210, &title, 8);  // (and none)
+            aoc_set = 1;
+        } else if (aoc_count && dir && dir[0] == '/' && strlen(dir) < 0x1C0) {
+            memcpy(m + k + 16, dir, strlen(dir));
+            memcpy(m + k + 0x210, &title, 8), memcpy(m + k + 0x218, &aoc_count, 4);
+            memcpy(m + k + 0x220, aoc_index, 2 * aoc_count);
+            aoc_set = 1;
+        }
+        break;
+    }
+    if (aoc_off) {
+        say(aoc_set ? "the added content is turned off for this game: the module tells it it has none\n"
+                    : "the added content is turned off, but the service stand-in on the card can't say so (an older file)\n");
+    } else if (aoc_count && !aoc_set) {
+        say("the service stand-in on the card can't serve the added content (an older file): the game sees none\n");
+    } else if (aoc_set) {
+        say("added content: %u package(s) on the card (%s), served to the game by the stand-in; nothing is installed\n",
+            (unsigned)aoc_count, aoc);
     }
     u32 count = 0;
     memset(list + 8, 0, 192 * 8);
