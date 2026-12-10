@@ -738,6 +738,37 @@ void nx2_told_short_flush(void) {
 }
 static Thread watcher;
 static u32 watched;
+static int watcher_up;
+static volatile u32 watch_quit;
+void nx2_watch_stop(void) {
+    if (!watcher_up) return;
+    __atomic_store_n(&watch_quit, 1, __ATOMIC_RELEASE);
+    threadWaitForExit(&watcher);
+    threadClose(&watcher);
+    watcher_up = 0;
+}
+#ifdef NX2_LOADER
+void nx2_loader_reset(void) {
+    free(table);
+    table = NULL;
+    table_mask = 0;
+    manual_lookup = NULL;
+    manual_lookup_two_args = 0;
+    plt_count = 0;
+    plt_on = 0;
+    plt_budget = 4000;
+    memset(plt, 0, sizeof plt);
+    trace_budget = 30000;
+    bad_writes = 0;
+    missing = 0;
+    overridden = 0;
+    memset(inits, 0, sizeof inits);
+    watched = 0;
+    __atomic_store_n(&watch_quit, 0, __ATOMIC_RELEASE);
+    watcher_up = 0;
+    nx2_shown = 0;
+}
+#endif
 static void watch(void *arg) {
     (void)arg;
 #ifdef NX2_GAME_MB
@@ -745,8 +776,14 @@ static void watch(void *arg) {
 #else
     enum { LOOKS = 36, RUNNING_ONLY = 0 };
 #endif
-    for (int n = 0; n < LOOKS; n++) {
-        svcSleepThread(RUNNING_ONLY ? (n < 11 ? 1000000000ull : 100000000ull) : n < 6 ? 1000000000ull : n < 12 ? 5000000000ull : 20000000000ull);  // (the first few looks a second apart: a start that stops at once)
+    for (int n = 0; n < LOOKS && !__atomic_load_n(&watch_quit, __ATOMIC_ACQUIRE); n++) {
+        u64 wait_ns = RUNNING_ONLY ? (n < 11 ? 1000000000ull : 100000000ull) : n < 6 ? 1000000000ull : n < 12 ? 5000000000ull : 20000000000ull;
+        while (wait_ns > 0 && !__atomic_load_n(&watch_quit, __ATOMIC_ACQUIRE)) {
+            const u64 step_ns = wait_ns > 50000000ull ? 50000000ull : wait_ns;
+            svcSleepThread(step_ns);
+            wait_ns -= step_ns;
+        }
+        if (__atomic_load_n(&watch_quit, __ATOMIC_ACQUIRE)) break;
 #ifdef __SWITCH2__
         fflush(stderr), fsync(fileno(stderr));  // (the host's own messages, to the card: gl2.c)
         // (For a game the system closes with no word: <folder>/pause holds a look's number and, after it, which of the game's
@@ -898,7 +935,7 @@ void nx2_start(u32 main_thread) {
     {  // (<folder>/nowatch: no looks at all, for a game the looking itself may end)
         FILE *off = fopen(NX2_F("nowatch"), "rb");
         if (off) fclose(off);
-        else if (R_SUCCEEDED(threadCreate(&watcher, watch, NULL, NULL, 0x8000, 0x2B, -2))) threadStart(&watcher);
+        else if (R_SUCCEEDED(threadCreate(&watcher, watch, NULL, NULL, 0x8000, 0x2B, -2)) && R_SUCCEEDED(threadStart(&watcher))) watcher_up = 1;
     }
     // The main thread's local region is the game's from here, and a game's starts as zeros. The host library's record of the thread
     // was still in its last 32 bytes, where a later SDK keeps a pointer of its C library's: a game

@@ -3,11 +3,114 @@
 #include <switch.h>
 
 #include <malloc.h>
+#include <setjmp.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "nx2.h"
 #include "preselected.h"
+
+#ifdef NX2_LOADER
+volatile u32 nx2_mpa_pending;
+static u32 mpa_target;
+static u64 mpa_main_tid;
+static jmp_buf mpa_jmp;
+static u8 mpa_saved_tls[0xE0];
+static u64 mpa_saved_tpidr_el0;
+static u8 *mpa_main_stack_src;
+static u64 mpa_main_stack_dst, mpa_main_stack_size;
+static const char *mpa_which;
+static int mpa_reloaded;
+static u64 mpa_heap_host_init, mpa_big_size_init;
+static u8 *mpa_big_at_init;
+#define MPA_CHAN_MAX_ITEMS 16
+#define MPA_CHAN_MAX_SZ    (1 << 20)
+static u8 *mpa_chan_bufs[MPA_CHAN_MAX_ITEMS];
+static u32 mpa_chan_sizes[MPA_CHAN_MAX_ITEMS];
+static u32 mpa_chan_count;
+
+int nx2_mpa_request(u32 target) {
+    u64 cur = 0;
+    svcGetThreadId(&cur, CUR_THREAD_HANDLE);
+    mpa_target = target;
+    if (mpa_main_tid && cur == mpa_main_tid) {
+        longjmp(mpa_jmp, 1);
+    }
+    __atomic_store_n(&nx2_mpa_pending, 1, __ATOMIC_RELEASE);
+    nx2_log("[mpa] ExecuteProgram(%u) from worker thread %x: handing off to main thread %x\n", (u64)target, cur, mpa_main_tid);
+    for (;;) svcSleepThread(100000000ull);
+}
+
+void nx2_mpa_check_main(void) {
+    u64 cur = 0;
+    svcGetThreadId(&cur, CUR_THREAD_HANDLE);
+    if (mpa_main_tid && cur == mpa_main_tid && __atomic_exchange_n(&nx2_mpa_pending, 0, __ATOMIC_ACQ_REL)) {
+        longjmp(mpa_jmp, 1);
+    }
+}
+
+static void mpa_save_user_channel(void) {
+    for (u32 k = 0; k < mpa_chan_count; k++) free(mpa_chan_bufs[k]), mpa_chan_bufs[k] = NULL, mpa_chan_sizes[k] = 0;
+    mpa_chan_count = 0;
+    u64 total_bytes = 0;
+    while (mpa_chan_count < MPA_CHAN_MAX_ITEMS) {
+        AppletStorage st;
+        memset(&st, 0, sizeof st);
+        if (R_FAILED(appletPopLaunchParameter(&st, AppletLaunchParameterKind_UserChannel))) break;
+        s64 sz = 0;
+        if (R_SUCCEEDED(appletStorageGetSize(&st, &sz)) && sz >= 0 && sz <= MPA_CHAN_MAX_SZ) {
+            u8 *p = sz ? (u8 *)malloc((size_t)sz) : NULL;
+            if (!sz || (p && R_SUCCEEDED(appletStorageRead(&st, 0, p, (size_t)sz)))) {
+                mpa_chan_bufs[mpa_chan_count] = p;
+                mpa_chan_sizes[mpa_chan_count] = (u32)sz;
+                total_bytes += (u64)sz;
+                mpa_chan_count++;
+            } else {
+                free(p);
+            }
+        }
+        appletStorageClose(&st);
+    }
+    if (mpa_chan_count > 0)
+        nx2_log("[mpa] saved %u UserChannel storage(s) (%u bytes) in memory\n", (u64)mpa_chan_count, total_bytes);
+}
+
+static void mpa_restore_user_channel(void) {
+    if (!mpa_chan_count) return;
+    Service *af = appletGetServiceSession_Functions();
+    if (!af || !serviceIsActive(af)) {
+        nx2_log("[mpa] applet Functions session not active: cannot restore %u UserChannel item(s)\n", (u64)mpa_chan_count);
+        for (u32 k = 0; k < mpa_chan_count; k++) free(mpa_chan_bufs[k]), mpa_chan_bufs[k] = NULL, mpa_chan_sizes[k] = 0;
+        mpa_chan_count = 0;
+        return;
+    }
+    serviceDispatch(af, 121);  // IApplicationFunctions::ClearUserChannel
+    u32 pushed = 0;
+    u64 total_bytes = 0;
+    // UnpopToUserChannel is LIFO (pushes to front), so push in reverse order to preserve Pop order.
+    for (u32 k = mpa_chan_count; k-- > 0;) {
+        AppletStorage st;
+        memset(&st, 0, sizeof st);
+        Result rc = appletCreateStorage(&st, (s64)mpa_chan_sizes[k]);
+        if (R_SUCCEEDED(rc)) {
+            if (mpa_chan_sizes[k]) rc = appletStorageWrite(&st, 0, mpa_chan_bufs[k], mpa_chan_sizes[k]);
+            if (R_SUCCEEDED(rc)) {
+                rc = serviceDispatch(af, 122, .in_num_objects = 1, .in_objects = {&st.s});  // UnpopToUserChannel
+                if (R_SUCCEEDED(rc)) pushed++, total_bytes += mpa_chan_sizes[k];
+                else nx2_log("[mpa] UnpopToUserChannel[%u] (%u bytes) failed: %x\n", (u64)k, (u64)mpa_chan_sizes[k], (u64)rc);
+            }
+            appletStorageClose(&st);
+        } else {
+            nx2_log("[mpa] appletCreateStorage[%u] (%u bytes) failed: %x\n", (u64)k, (u64)mpa_chan_sizes[k], (u64)rc);
+        }
+        free(mpa_chan_bufs[k]);
+        mpa_chan_bufs[k] = NULL, mpa_chan_sizes[k] = 0;
+    }
+    nx2_log("[mpa] restored %u/%u UserChannel storage(s) (%u bytes) into am\n", (u64)pushed, (u64)mpa_chan_count, total_bytes);
+    mpa_chan_count = 0;
+}
+#endif
 
 // Capture a valid host AccountUid before handing off to the game so svc.c can synthesize
 // LaunchParameterKind_PreselectedUser if am returns 0x480 (already consumed or donor title
@@ -241,7 +344,18 @@ int main(int argc, char **argv) {
         }
     }
     const char *which = argc >= 2 ? argv[1] : named[0] ? named : NULL;
-    const int opened = which ? nx2_game_open(which) : -2;
+    mpa_which = which;
+    mpa_heap_host_init = heap_host;
+    mpa_big_at_init = nx2_big_at;
+    mpa_big_size_init = nx2_big_size;
+mpa_reload:
+    vam_auto = 0;
+    const char *open_path = mpa_which;
+    if (mpa_reloaded) {
+        const char *resolved = nx2_mpa_program_path(nx2_mpa_program);
+        if (resolved) open_path = resolved;
+    }
+    const int opened = open_path ? nx2_game_open(open_path) : -2;
     // If the game's main.npdm requests a larger main thread stack than the loader's (e.g. 2 MB vs hbloader's ~1 MB),
     // reserve backing pages before trimming the loader's room so we can map a full StackRegion stack right before nx2_start.
     u8 *main_stack_src = NULL;
@@ -278,11 +392,13 @@ int main(int argc, char **argv) {
     if (menu && envHasNextLoad()) envSetNextLoad(menu, menu);
     if (opened) {
         nx2_log("[nx2] %s: the game can't be started (the lines above say why)\n", which ? which : "no NUP file was named: this program is started by nx2-flow's menu");
+        if (mpa_reloaded) nx2_exit();
         nx2_crash("the game's NUP file could not be read, or holds a game this loader can't run (the log's lines that begin \"[game]\" say which and why)");
         nx2_log_end();
         heap_back();
         return 1;
     }
+    if (!mpa_reloaded && mpa_which) nx2_mpa_scan_programs(mpa_which);
 #else
     nx2_log_start();
 #endif
@@ -604,6 +720,9 @@ int main(int argc, char **argv) {
     nx2_rom_open();
     nx2_save_open();
 #ifdef __SWITCH2__
+#ifdef NX2_LOADER
+    if (!mpa_reloaded)
+#endif
     {  // the game's sound (audio2.c), and the picture's size (gl2.c): both decided before the game's imports are bound
 #ifndef NX2_GAME_MB  // (a Switch 2 game's SDK opens aud:u itself: the port takes no session of it)
         static Service audio;
@@ -623,6 +742,7 @@ int main(int argc, char **argv) {
     if (nx2_load()) {  // (the modules couldn't be put in memory: said in the log, and back to where this was started from)
 #ifdef NX2_LOADER
         nx2_log("[nx2] the game's modules couldn't be put in memory\n");
+        if (mpa_reloaded) nx2_exit();
 #endif
         nx2_log_flush();
         nx2_crash("the game's modules could not be put in memory (the log's lines that begin \"[load]\" say which and why)");
@@ -630,7 +750,12 @@ int main(int argc, char **argv) {
         heap_back();
         return 1;
     }
+#ifdef NX2_LOADER
+    if (!mpa_reloaded) nx2_preselected_capture();
+    mpa_restore_user_channel();
+#else
     nx2_preselected_capture();
+#endif
     // The system gives a program one applet session (appletOE), and the host library opened it at start; the SDK asks for its own
     // (nn::oe::Initialize) and was refused: result 3e880, then Break (log, 2026-11-22). So the host's is closed first, as one
     // homebrew program does before the next is loaded into the same process.
@@ -657,6 +782,9 @@ int main(int argc, char **argv) {
     nx2_log("[nx2] the host library's hid session: %s\n", serviceIsActive(hidGetServiceSession()) ? "open; closed now" : "not open");
     if (serviceIsActive(hidGetServiceSession())) hidExit();
     nx2_log_flush();
+#ifdef NX2_LOADER
+    if (!mpa_reloaded)
+#endif
     {
         // A Switch 2 game that draws through its own SDK (<folder>/native): the host library made a window of its own at
         // its start, on the layer the system gives the program, and the SDK then opens that layer too. On a Switch the host's
@@ -681,6 +809,71 @@ int main(int argc, char **argv) {
     nx2_host_capture();
 #endif
 #ifdef NX2_LOADER
+    svcGetThreadId(&mpa_main_tid, envGetMainThreadHandle());
+    memcpy(mpa_saved_tls, (const u8 *)armGetTls() + 0x120, sizeof mpa_saved_tls);
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(mpa_saved_tpidr_el0));
+    if (setjmp(mpa_jmp) != 0) {
+        // Restored onto the original loader stack on the main thread after ExecuteProgram().
+        // Perform a complete in-process teardown and reload into mpa_target without returning to hbloader.
+        memcpy((u8 *)armGetTls() + 0x120, mpa_saved_tls, sizeof mpa_saved_tls);
+        __asm__ volatile("msr tpidr_el0, %0" :: "r"(mpa_saved_tpidr_el0));
+        nx2_watch_stop();
+        nx2_log("[mpa] in-process switch: program %u -> program %u\n", (u64)nx2_mpa_program, (u64)mpa_target);
+        nx2_log_flush();
+        mpa_save_user_channel();
+        if (mpa_main_stack_dst && mpa_main_stack_src && mpa_main_stack_size) {
+            const Result urc = svcUnmapMemory((void *)mpa_main_stack_dst, mpa_main_stack_src, mpa_main_stack_size);
+            nx2_log("[mpa] unmap custom main stack at %p -> %x\n", mpa_main_stack_dst, (u64)urc);
+            mpa_main_stack_src = NULL, mpa_main_stack_dst = 0, mpa_main_stack_size = 0;
+        }
+        nx2_svc_mpa_cleanup();
+        nx2_game_close();
+        nx2_rom_reset();
+        nx2_loader_reset();
+        nx2_peek_reset();
+#ifdef __SWITCH2__
+        nx2_nvn_watch_reset();
+        nx2_gl_reset();
+#endif
+        nx2_vam_reset();
+        nx2_log("[mpa] re-initializing appletOE in-process...\n");
+        nx2_log_flush();
+        Result arc = appletInitialize();
+        for (int tries = 0; R_FAILED(arc) && tries < 5; tries++) {
+            nx2_log("[mpa] appletInitialize try %d -> %x (retrying)\n", (s64)tries, (u64)arc);
+            nx2_log_flush();
+            svcSleepThread(50000000ull);
+            arc = appletInitialize();
+        }
+        Service *ap_proxy = appletGetServiceSession_Proxy();
+        nx2_log("[mpa] appletInitialize() -> %x (type=%d, proxy session=%x, obj=%u)\n",
+                (u64)arc, (s64)appletGetAppletType(),
+                (u64)(ap_proxy ? ap_proxy->session : 0), (u64)(ap_proxy ? ap_proxy->object_id : 0));
+        nx2_log_flush();
+        if (R_FAILED(arc)) {
+            nx2_log("[mpa] cannot re-open appletOE (%x): stopping cleanly\n", (u64)arc);
+            nx2_exit();
+        }
+        if (mpa_heap_host_init && heap_was) {
+            void *at = NULL;
+            const Result grc = svcSetHeapSize(&at, mpa_heap_host_init);
+            nx2_log("[mpa] restore loader heap room (%u MB) -> %x\n", mpa_heap_host_init >> 20, (u64)grc);
+            nx2_log_flush();
+            if (R_SUCCEEDED(grc)) {
+                heap_host = mpa_heap_host_init;
+                heap_given = heap_was - mpa_heap_host_init;
+                nx2_big_at = mpa_big_at_init;
+                nx2_big_size = mpa_big_size_init;
+                nx2_big_reset();
+            }
+        }
+        nx2_mpa_prev_program = (s32)nx2_mpa_program;
+        nx2_mpa_program = mpa_target;
+        mpa_reloaded = 1;
+        nx2_log("[mpa] === starting in-process program %u (prev %d) ===\n", (u64)nx2_mpa_program, (s64)nx2_mpa_prev_program);
+        nx2_log_flush();
+        goto mpa_reload;
+    }
     if (main_stack_src && main_stack_size) {
         u64 reg_addr = 0, reg_size = 0;
         const Result r1 = svcGetInfo(&reg_addr, InfoType_StackRegionAddress, CUR_PROCESS_HANDLE, 0);
@@ -705,6 +898,9 @@ int main(int argc, char **argv) {
         }
         const Result mrc = dst ? svcMapMemory((void *)dst, main_stack_src, main_stack_size) : 0xDC01u;
         if (R_SUCCEEDED(mrc)) {
+            mpa_main_stack_src = main_stack_src;
+            mpa_main_stack_dst = dst;
+            mpa_main_stack_size = main_stack_size;
             nx2_log("[nx2] the game asks for a %u KB main thread stack (the loader's is %u KB): mapped %u KB at %x\n",
                     (u64)(nx2_game_stack_bytes >> 10), host_stack_size >> 10, main_stack_size >> 10, dst);
             nx2_log_flush();

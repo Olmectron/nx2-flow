@@ -121,6 +121,117 @@ static struct {
 } sessions[SESSIONS];
 static u32 session_next, session_lock;
 u32 nx2_threads[96];  // the game's threads' handles, in the order they were made (0: not made, or more than these)
+
+// Referenced from svc_entry.s in all builds (always 0 outside NX2_LOADER MPA teardown).
+volatile u32 nx2_mpa_shutting_down;
+#define MPA_WAITS 256
+typedef struct {
+    u32 kind;      // 0 = free, 1 = 0x1C WaitProcessWideKeyAtomic, 2 = 0x34 WaitForAddress, 3 = 0x1A ArbitrateLock, 0xFF = reserving
+    u32 pad;
+    u64 addr1;
+    u64 addr2;
+    u64 reserved;
+} Nx2MpaWait;
+_Static_assert(sizeof(Nx2MpaWait) == 32, "Nx2MpaWait size must match lsl #5 in svc_entry.s");
+Nx2MpaWait nx2_mpa_waits[MPA_WAITS];
+
+static u32 threads_made;
+static u64 phys_mapped;
+#ifdef NX2_GAME_MB
+static u64 vam_program_bytes;
+#endif
+
+#ifdef NX2_LOADER
+#define MPA_THREADS 256
+#define MPA_MAPS    256
+#define MPA_SHMEMS  64
+#define MPA_TMEMS   64
+#define MPA_EVENTS  256
+static u32 mpa_lock;
+static u32 mpa_threads[MPA_THREADS];
+static u8 mpa_thread_started[MPA_THREADS];
+static struct { u64 dst, src, size; } mpa_maps[MPA_MAPS];
+static struct { u32 handle; u64 addr, size; } mpa_shmems[MPA_SHMEMS];
+static u32 mpa_tmems[MPA_TMEMS];
+static u32 mpa_events[MPA_EVENTS];
+
+static void mpa_thread_add(u32 h) {
+    if (!h) return;
+    nx2_spin_lock(&mpa_lock);
+    for (u32 k = 0; k < MPA_THREADS; k++)
+        if (mpa_threads[k] == h) { mpa_thread_started[k] = 0; nx2_spin_unlock(&mpa_lock); return; }
+    for (u32 k = 0; k < MPA_THREADS; k++)
+        if (!mpa_threads[k]) { mpa_threads[k] = h, mpa_thread_started[k] = 0; break; }
+    nx2_spin_unlock(&mpa_lock);
+}
+static void mpa_thread_mark_started(u32 h) {
+    if (!h) return;
+    nx2_spin_lock(&mpa_lock);
+    for (u32 k = 0; k < MPA_THREADS; k++)
+        if (mpa_threads[k] == h) { mpa_thread_started[k] = 1; break; }
+    nx2_spin_unlock(&mpa_lock);
+}
+static void mpa_thread_del(u32 h) {
+    if (!h) return;
+    nx2_spin_lock(&mpa_lock);
+    for (u32 k = 0; k < MPA_THREADS; k++)
+        if (mpa_threads[k] == h) mpa_threads[k] = 0, mpa_thread_started[k] = 0;
+    nx2_spin_unlock(&mpa_lock);
+}
+static s64 mpa_wait_enter(u32 kind, u64 a1, u64 a2) {
+    for (u32 k = 0; k < MPA_WAITS; k++) {
+        u32 expected = 0;
+        if (__atomic_compare_exchange_n(&nx2_mpa_waits[k].kind, &expected, 0xFFu, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            nx2_mpa_waits[k].addr1 = a1;
+            nx2_mpa_waits[k].addr2 = a2;
+            __atomic_store_n(&nx2_mpa_waits[k].kind, kind, __ATOMIC_RELEASE);
+            return (s64)k;
+        }
+    }
+    return -1;
+}
+
+static void mpa_track_u32_add(u32 *arr, u32 cap, u32 h) {
+    if (!h) return;
+    nx2_spin_lock(&mpa_lock);
+    for (u32 k = 0; k < cap; k++)
+        if (arr[k] == h) { nx2_spin_unlock(&mpa_lock); return; }
+    for (u32 k = 0; k < cap; k++)
+        if (!arr[k]) { arr[k] = h; break; }
+    nx2_spin_unlock(&mpa_lock);
+}
+static void mpa_track_u32_del(u32 *arr, u32 cap, u32 h) {
+    if (!h) return;
+    nx2_spin_lock(&mpa_lock);
+    for (u32 k = 0; k < cap; k++)
+        if (arr[k] == h) arr[k] = 0;
+    nx2_spin_unlock(&mpa_lock);
+}
+static void mpa_track_map_add(u64 dst, u64 src, u64 size) {
+    nx2_spin_lock(&mpa_lock);
+    for (u32 k = 0; k < MPA_MAPS; k++)
+        if (!mpa_maps[k].size) { mpa_maps[k].dst = dst, mpa_maps[k].src = src, mpa_maps[k].size = size; break; }
+    nx2_spin_unlock(&mpa_lock);
+}
+static void mpa_track_map_del(u64 dst, u64 src, u64 size) {
+    nx2_spin_lock(&mpa_lock);
+    for (u32 k = 0; k < MPA_MAPS; k++)
+        if (mpa_maps[k].size == size && mpa_maps[k].dst == dst && mpa_maps[k].src == src) { mpa_maps[k].size = 0; break; }
+    nx2_spin_unlock(&mpa_lock);
+}
+static void mpa_track_shmem_add(u32 handle, u64 addr, u64 size) {
+    nx2_spin_lock(&mpa_lock);
+    for (u32 k = 0; k < MPA_SHMEMS; k++)
+        if (!mpa_shmems[k].size) { mpa_shmems[k].handle = handle, mpa_shmems[k].addr = addr, mpa_shmems[k].size = size; break; }
+    nx2_spin_unlock(&mpa_lock);
+}
+static void mpa_track_shmem_del(u32 handle, u64 addr, u64 size) {
+    nx2_spin_lock(&mpa_lock);
+    for (u32 k = 0; k < MPA_SHMEMS; k++)
+        if (mpa_shmems[k].size == size && mpa_shmems[k].handle == handle && mpa_shmems[k].addr == addr) { mpa_shmems[k].size = 0; break; }
+    nx2_spin_unlock(&mpa_lock);
+}
+#endif
 static int verbose;        // every call logged (from nnMain on), while the budget lasts
 static int budget = 1500;
 void nx2_svc_verbose(int on) { verbose = on; }
@@ -208,6 +319,19 @@ static u32 answer_handle(const u8 *m) {
     return count ? rd32(m + 12 + ((d & 1) ? 8 : 0)) : 0;
 }
 
+#ifdef NX2_LOADER
+// Record every handle carried by an IPC answer (indices 1..count-1 in addition to index 0) so MPA cleanup closes all of them.
+static void mpa_record_extra_handles(const u8 *m, const char *who, u32 cmd) {
+    if (!(rd32(m + 4) >> 31)) return;
+    const u32 d = rd32(m + 8), count = (d >> 1 & 15) + (d >> 5 & 15);
+    const u32 base = 12 + ((d & 1) ? 8 : 0);
+    for (u32 i = 1; i < count && base + 4 * (i + 1) <= 0x100; i++) {
+        const u32 eh = rd32(m + base + 4 * i);
+        if (eh) session_set(eh, who, NULL, cmd);
+    }
+}
+#endif
+
 static u32 held[16], held_count;  // the threads made and not to be started (<folder>/hold)
 // (the game's own callers at a system call: its frames, from the frame pointer it came in with. The port's stack at a system call
 // is its own, so the walk from here, below, never reaches them)
@@ -234,24 +358,64 @@ static void game_callers_said(const u64 *r) {
 // the registration (the host's proxy object is handed over). Everything else is the system's own answer.
 static u32 applet_sdk, applet_host, applet_proxy;
 #define APPLET_ROOT 1u  // the session's own object, as the SDK is told
-static u32 applet_receive;  // the message being sent asks for the system's next message to the program
 static u32 applet_state, applet_event;  // ICommonStateGetter's object, and the handle of its event (a message is waiting)
+static u32 applet_self;                 // ISelfController's object (returned by IApplicationProxy command 1)
 static u32 applet_funcs;                // IApplicationFunctions's object (returned by IApplicationProxy command 20)
-static u32 applet_asked, applet_asked_cmd;  // the object and command the request being sent asks of
 static int applet_message = 1;          // the first message is still to be given (below)
+#ifdef NX2_LOADER
+static u64 mpa_managed_layer;
+static s32 mpa_exit_lock_depth;   // ISelfController::LockExit (cmd 1) / UnlockExit (cmd 2) depth
+static s32 mpa_home_block_all;    // IApplicationFunctions::Begin/EndBlockingHomeButtonShortAndLongPressed (cmds 30/31)
+static s32 mpa_home_block_short;  // IApplicationFunctions::Begin/EndBlockingHomeButton (cmds 32/33)
+#endif
 
-// the answer to a request sent on: which object is the state getter, application functions, and which handle its event
-static void applet_answered(const u8 *m, u32 handle) {
-    if (applet_asked == applet_proxy && applet_asked_cmd == 0 && !applet_state && m[0x10] == 1) {  // GetCommonStateGetter
-        applet_state = (u32)m[0x30] | (u32)m[0x31] << 8 | (u32)m[0x32] << 16 | (u32)m[0x33] << 24;
+// the answer to a request sent on: which object is the state getter, self controller, application functions, and which handle its event
+static void applet_answered(const u8 *m, u32 type, u32 handle, u32 asked_obj, u32 asked_cmd) {
+    if (type != 4 && type != 6) return;
+    u64 b, bs;
+    const u8 *d = nx2_ipc_data(m, &b, &bs);
+    const int is_dom = d + 0x20 <= m + 0x100 && rd32(d + 0x10) == 0x4F434653u;  // "SFCO" after 16-byte CmifDomainOutHeader
+    u32 obj0 = 0;
+    if (is_dom) {
+        const u32 num_objs = rd32(d);
+        const u32 data_words = rd32(m + 4) & 0x3FFu;
+        const u8 *pend = data_words >= 4 ? d + data_words * 4 - 16 : d;
+        if (num_objs >= 1 && num_objs <= 8 && pend <= m + 0x100 && pend >= d + 0x20 + 4 * num_objs)
+            obj0 = rd32(pend - 4 * num_objs);
+    }
+    if (asked_obj == applet_proxy && asked_cmd == 0 && !applet_state && obj0) {  // GetCommonStateGetter
+        applet_state = obj0;
         nx2_log("[applet] the state getter is object %u\n", (u64)applet_state);
-    } else if (applet_asked == applet_proxy && applet_asked_cmd == 20 && !applet_funcs && m[0x10] == 1) {  // GetApplicationFunctions
-        applet_funcs = (u32)m[0x30] | (u32)m[0x31] << 8 | (u32)m[0x32] << 16 | (u32)m[0x33] << 24;
+    } else if (asked_obj == applet_proxy && asked_cmd == 1 && !applet_self && obj0) {  // GetSelfController
+        applet_self = obj0;
+        nx2_log("[applet] the self controller is object %u\n", (u64)applet_self);
+    } else if (asked_obj == applet_proxy && asked_cmd == 20 && !applet_funcs && obj0) {  // GetApplicationFunctions
+        applet_funcs = obj0;
         nx2_log("[applet] the application functions are object %u\n", (u64)applet_funcs);
-    } else if (applet_state && applet_asked == applet_state && applet_asked_cmd == 0 && handle && !applet_event) {  // GetEventHandle
+    } else if (applet_state && asked_obj == applet_state && asked_cmd == 0 && handle && !applet_event) {  // GetEventHandle
         applet_event = handle;
     }
-    applet_asked = 0, applet_asked_cmd = 0;
+#ifdef NX2_LOADER
+    else if (applet_self && asked_obj == applet_self && asked_cmd == 1) {  // ISelfController::LockExit
+        const s32 depth = __atomic_add_fetch(&mpa_exit_lock_depth, 1, __ATOMIC_RELAXED);
+        nx2_log("[mpa] ISelfController::LockExit() (depth=%d)\n", (s64)depth);
+    } else if (applet_self && asked_obj == applet_self && asked_cmd == 2) {  // ISelfController::UnlockExit
+        const s32 depth = __atomic_sub_fetch(&mpa_exit_lock_depth, 1, __ATOMIC_RELAXED);
+        if (depth < 0) __atomic_store_n(&mpa_exit_lock_depth, 0, __ATOMIC_RELAXED);
+        nx2_log("[mpa] ISelfController::UnlockExit() (depth=%d)\n", (s64)(depth < 0 ? 0 : depth));
+    } else if (applet_funcs && asked_obj == applet_funcs && asked_cmd == 30) {  // BeginBlockingHomeButtonShortAndLongPressed
+        __atomic_add_fetch(&mpa_home_block_all, 1, __ATOMIC_RELAXED);
+    } else if (applet_funcs && asked_obj == applet_funcs && asked_cmd == 31) {  // EndBlockingHomeButtonShortAndLongPressed
+        if (__atomic_sub_fetch(&mpa_home_block_all, 1, __ATOMIC_RELAXED) < 0) __atomic_store_n(&mpa_home_block_all, 0, __ATOMIC_RELAXED);
+    } else if (applet_funcs && asked_obj == applet_funcs && asked_cmd == 32) {  // BeginBlockingHomeButton
+        __atomic_add_fetch(&mpa_home_block_short, 1, __ATOMIC_RELAXED);
+    } else if (applet_funcs && asked_obj == applet_funcs && asked_cmd == 33) {  // EndBlockingHomeButton
+        if (__atomic_sub_fetch(&mpa_home_block_short, 1, __ATOMIC_RELAXED) < 0) __atomic_store_n(&mpa_home_block_short, 0, __ATOMIC_RELAXED);
+    } else if (applet_self && asked_obj == applet_self && asked_cmd == 40 && is_dom && d + 0x28 <= m + 0x100) {  // CreateManagedDisplayLayer
+        mpa_managed_layer = (u64)rd32(d + 0x20) | (u64)rd32(d + 0x24) << 32;
+        nx2_log("[mpa] recorded managed display layer %x\n", mpa_managed_layer);
+    }
+#endif
 }
 
 static void applet_named(u32 sdk_handle) {
@@ -259,7 +423,7 @@ static void applet_named(u32 sdk_handle) {
     Service *p = appletGetServiceSession_Proxy();
     if (!serviceIsActive(p) || !p->object_id) return;
     applet_host = p->session, applet_proxy = p->object_id, applet_sdk = sdk_handle;
-    applet_funcs = 0, applet_asked = 0, applet_asked_cmd = 0;
+    applet_funcs = 0, applet_state = 0, applet_self = 0, applet_event = 0;
     nx2_preselected_reset(0);
     nx2_log("[applet] the SDK's applet session (%x) goes to the host library's (%x, proxy object %u)\n", (u64)sdk_handle, (u64)applet_host,
             (u64)applet_proxy);
@@ -290,7 +454,8 @@ static void callers_said(void) {
     }
 }
 // 1: answered here. 0: to be sent, to *h
-static int applet_ipc(u8 *m, u32 *h, u32 type, u32 cmd) {
+static int applet_ipc(u8 *m, u32 *h, u32 type, u32 cmd, u32 *asked_obj, u32 *asked_cmd, int *is_receive) {
+    *asked_obj = 0, *asked_cmd = 0, *is_receive = 0;
     *h = applet_host;
     if (type == 5 || type == 7) {  // a control message
         if (cmd != 0) return 0;
@@ -307,10 +472,19 @@ static int applet_ipc(u8 *m, u32 *h, u32 type, u32 cmd) {
         nx2_ipc_answer(m, 0, NULL, 0, 0);
         return 1;
     }
-    if (kind == 2 && applet_funcs && object == applet_funcs) applet_funcs = 0;
-    applet_asked = (kind == 1 && (cmd == 0 || cmd == 20)) ? object : 0;
-    applet_asked_cmd = cmd;
-    applet_receive = kind == 1 && object == applet_state && cmd == 1;  // (ReceiveMessage: the system's messages to the program)
+    if (kind == 2) {
+        if (applet_funcs && object == applet_funcs) applet_funcs = 0;
+        if (applet_state && object == applet_state) applet_state = 0;
+        if (applet_self && object == applet_self) applet_self = 0;
+    }
+    if (kind == 1) {
+        *asked_obj = object;
+        *asked_cmd = cmd;
+        *is_receive = applet_state && object == applet_state && cmd == 1;  // (ReceiveMessage: the system's messages to the program)
+#ifdef NX2_LOADER
+        if (applet_self && object == applet_self && cmd == 41) mpa_managed_layer = 0;  // DestroyManagedDisplayLayer
+#endif
+    }
 #ifdef NX2_LOADER
     // GetDisplayVersion (IApplicationFunctions command 23): return the NUP game's display version rather than the donor title's,
     // so games validating saved data or replays against nn::oe::GetDisplayVersion do not see the donor's version string.
@@ -637,7 +811,17 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
     // (A Switch 2 SDK's messages in the shorter form to anything but sm:, its graphics driver's by the hundred for each picture:
     // none is this port's to answer or to learn a session from. Sent as they are.)
     if (!is_sm && !q && type >= 16 && !log) {
-        r[0] = svcSendSyncRequest(h);
+        const u32 rc = svcSendSyncRequest(h);
+#ifdef NX2_LOADER
+        if (!rc) {
+            const u32 got = answer_handle(m);
+            if (got) {
+                session_set(got, who, NULL, type);
+                mpa_record_extra_handles(m, who, type);
+            }
+        }
+#endif
+        r[0] = rc;
         return;
     }
 #endif
@@ -674,6 +858,65 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
         r[0] = 0;
         return;
     }
+    // Multi-program titles (e.g. Yakuza 0 Director's Cut arcade minigames) call nn::oe::ExecuteProgram, which sends
+    // IApplicationFunctions::ExecuteProgram (command 120, inputs: u32 ProgramSpecifyKind, u64 value). Forwarding it to
+    // the system asks Horizon to relaunch the donor title into a program index it does not have, causing Horizon to flag
+    // the donor title as corrupted and trigger a corrupt-data check. Keep it from the system and exit cleanly instead.
+    if (who[0] == 'a' && who[1] == 'p' && who[2] == 'p' && who[3] == 'l' && who[4] == 'e' && who[5] == 't' && q && cmd == 120 &&
+        (type == 4 || type == 6) && !(rd32(m) >> 16)) {
+        u64 b, bs;
+        const u8 *d = nx2_ipc_data(m, &b, &bs);
+        const u32 dom_cmd = d + 16 <= m + 0x100 ? d[0] : 0;
+        const u32 obj = d + 16 <= m + 0x100 ? rd32(d + 4) : 0;
+#ifdef __SWITCH2__
+        const u32 af = applet_funcs ? applet_funcs : nx2_preselected_app_funcs();
+#else
+        const u32 af = nx2_preselected_app_funcs();
+#endif
+        if (!af || (dom_cmd == 1 && obj == af)) {
+            const u32 spec_kind = q + 20 <= m + 0x100 ? rd32(q + 16) : 0;
+            const u64 spec_val = q + 32 <= m + 0x100 ? ((u64)rd32(q + 24) | (u64)rd32(q + 28) << 32) : 0;
+#ifdef NX2_LOADER
+            if ((spec_kind == 0 && spec_val <= 0xFF && nx2_game_has_program((u32)spec_val)) || spec_kind == 2) {
+                const u32 target = spec_kind == 2 ? nx2_mpa_program : (u32)spec_val;
+                nx2_log("[mpa] ExecuteProgram(kind=%u, value=%x): switching from program %u to program %u\n",
+                        (u64)spec_kind, spec_val, (u64)nx2_mpa_program, (u64)target);
+                if (nx2_mpa_request(target)) {
+                    r[0] = 0;
+                    return;
+                }
+            }
+#endif
+            nx2_log("[applet] the game asked to switch program (ExecuteProgram, kind %u, value %x): kept from the system so the donor title is not marked corrupted\n",
+                    (u64)spec_kind, spec_val);
+            nx2_crash("the game asked the console to switch to another program inside a multi-program title (nn::oe::ExecuteProgram, e.g. an arcade minigame or sub-mode). "
+                      "The requested program is not in this NUP file; the request was kept from the system so the title this was started over is not marked corrupted");
+            nx2_exit();
+        }
+    }
+#ifdef NX2_LOADER
+    // IApplicationFunctions::GetPreviousProgramIndex (command 123): returns s32 previous program index (-1 on initial launch).
+    if (who[0] == 'a' && who[1] == 'p' && who[2] == 'p' && who[3] == 'l' && who[4] == 'e' && who[5] == 't' && q && cmd == 123 &&
+        (type == 4 || type == 6) && !(rd32(m) >> 16)) {
+        u64 b, bs;
+        const u8 *d = nx2_ipc_data(m, &b, &bs);
+        const u32 dom_cmd = d + 16 <= m + 0x100 ? d[0] : 0;
+        const u32 obj = d + 16 <= m + 0x100 ? rd32(d + 4) : 0;
+#ifdef __SWITCH2__
+        const u32 af = applet_funcs ? applet_funcs : nx2_preselected_app_funcs();
+#else
+        const u32 af = nx2_preselected_app_funcs();
+#endif
+        if (!af || (dom_cmd == 1 && obj == af)) {
+            const u32 v = (u32)nx2_mpa_prev_program;
+            const u8 out[4] = {(u8)v, (u8)(v >> 8), (u8)(v >> 16), (u8)(v >> 24)};
+            nx2_log("[mpa] GetPreviousProgramIndex() -> %d\n", (s64)nx2_mpa_prev_program);
+            nx2_ipc_answer(m, 0, out, 4, 0);
+            r[0] = 0;
+            return;
+        }
+    }
+#endif
     // How long the game has been played, asked of the system by application id (the applet session's QueryApplicationPlayStatistics,
     // commands 110 and 111). The system answers only an application allowed to ask about that id, and the application is the one
     // this was started over: under one installed game a game was answered, under another it was refused
@@ -733,7 +976,9 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
         bytes_said("asked", m);
         callers_said();
     }
-    if (applet_sdk && h == applet_sdk && applet_ipc(m, &h, type, cmd)) {
+    u32 applet_asked_obj = 0, applet_asked_cmd = 0;
+    int is_applet_receive = 0;
+    if (applet_sdk && h == applet_sdk && applet_ipc(m, &h, type, cmd, &applet_asked_obj, &applet_asked_cmd, &is_applet_receive)) {
         if (log) nx2_log("[ipc] %s type %u command %d: answered here, from %s+%x\n", who, (u64)type, (s64)(s32)cmd, module, off);
         if (applet_watch) bytes_said("answered here", m);
         r[0] = 0;
@@ -744,8 +989,14 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
     if (bytes) nx2_log("[ipc] %s (handle %x) type %u command %d:\n", who, (u64)h, (u64)type, (s64)(s32)cmd), bytes_said("asked", m);
     u8 asked[0x100];
     const int asks_service = is_sm && cmd == 1, forced = asks_service && nx2_refuse[0] && listed(nx2_refuse, text);
-    for (u32 k = 0; asks_service && k < 0x100; k++) asked[k] = m[k];
-    const u32 rc = forced ? 0 : svcSendSyncRequest(h);
+#ifdef NX2_LOADER
+    const int is_acc_open = (type == 4 || type == 6) && cmd == 101 &&
+                            who[0] == 'a' && who[1] == 'c' && who[2] == 'c' && who[3] == ':' && who[4] == 'u' && who[5] == '0';
+#else
+    const int is_acc_open = 0;
+#endif
+    for (u32 k = 0; (asks_service || is_acc_open) && k < 0x100; k++) asked[k] = m[k];
+    u32 rc = forced ? 0 : svcSendSyncRequest(h);
     if (forced) {  // (<folder>/refuse: as if sm: had said "not allowed")
         for (u32 k = 0; k < 0x100; k++) m[k] = 0;
         if (q) put32(m + 4, 8), put32(m + 16, 0x4F434653), put32(m + 24, 0x1015);
@@ -756,7 +1007,7 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
     if (applet_watch) bytes_said("the system answered", m);
     // (the system's message that the program is to close, 4: the user closed the game. A run that ends after it is not one that
     // ended badly; log.c)
-    if (applet_sdk && h == applet_sdk && applet_receive && !rc) {
+    if (applet_sdk && (u32)r[0] == applet_sdk && is_applet_receive && !rc) {
         const u8 *o = payload(m, "SFCO");
         if (o && !rd32(o + 8) && rd32(o + 16) == 4) {
             nx2_log("[applet] the system tells the game to close\n");
@@ -786,6 +1037,25 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
 #endif
     const u8 *a = q ? payload(m, "SFCO") : NULL;
     u32 result = a ? rd32(a + 8) : (!q && type >= 16 ? short_result(m) : 0), got = rc ? 0 : answer_handle(m);
+#ifdef NX2_LOADER
+    // After an MPA program switch, the previous program may have called nn::account::PushOpenUsers() (StoreOpenContext),
+    // leaving the user in account's OpenContext. If the new program calls TryOpenPreselectedUser / OpenUser (acc:u0 cmd 101)
+    // instead of PopOpenUsers, account returns 0xCA7C (ResultUserAlreadyOpened). Retry with cmd 130 (LoadOpenContext),
+    // which has the exact same (AccountUid) -> IManagerForApplication binary IPC layout.
+    if (is_acc_open && !rc && result == 0xCA7Cu) {
+        for (u32 k = 0; k < 0x100; k++) m[k] = asked[k];
+        u8 *sfci = (u8 *)payload(m, "SFCI");
+        if (sfci) {
+            put32(sfci + 8, 130u);
+            rc = svcSendSyncRequest(h);
+            a = payload(m, "SFCO");
+            result = a ? rd32(a + 8) : 0;
+            got = rc ? 0 : answer_handle(m);
+            nx2_log("[mpa] acc:u0 cmd 101 returned ca7c (user in OpenContext): retried via cmd 130 (LoadOpenContext) -> kernel %x, result %x\n",
+                    (u64)rc, (u64)result);
+        }
+    }
+#endif
     if (is_bcat && !rc && bcat_req_ok && (bcat_req.type == 4 || bcat_req.type == 6) && bcat_req.has_sfci) {
         if (nx2_bcat_is_sync_cmd(bcat_req.cmd) && nx2_bcat_is_offline_donor_error(result)) {
             u32 bid = 0;
@@ -843,7 +1113,7 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
             nx2_log("[ipc] sm: the service \"%s\" isn't given: result %x\n", text, (u64)said);
     }
 #ifdef __SWITCH2__
-    if (applet_sdk && (u32)r[0] == applet_sdk && !rc && !result) applet_answered(m, got);
+    if (applet_sdk && (u32)r[0] == applet_sdk && !rc && !result) applet_answered(m, type, got, applet_asked_obj, applet_asked_cmd);
 #endif
     if (got && !result) {
         if (is_sm && cmd == 1) {
@@ -851,8 +1121,12 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
 #ifdef __SWITCH2__
             if (text[0] == 'a' && text[1] == 'p' && text[2] == 'p' && text[3] == 'l' && text[4] == 'e' && text[5] == 't') applet_named(got);
 #endif
+        } else {
+            session_set(got, who, NULL, cmd);
+#ifdef NX2_LOADER
+            mpa_record_extra_handles(m, who, cmd);
+#endif
         }
-        else session_set(got, who, NULL, cmd);
     }
     // (a request that failed is always said, a few hundred times at most: it is what a game is most often ended for, and the log's
     // budget of ordinary lines is long spent by then)
@@ -867,6 +1141,9 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
 
 void nx2_vsync_tick(void);  // gl2.c (a Switch 2's)
 int nx2_svc(u64 *r, u32 n) {
+#ifdef NX2_LOADER
+    if (__builtin_expect(__atomic_load_n(&nx2_mpa_pending, __ATOMIC_ACQUIRE), 0)) nx2_mpa_check_main();
+#endif
 #ifdef __SWITCH2__
     if (n == 0x0b) nx2_vsync_tick();  // (SleepThread)
 #endif
@@ -959,6 +1236,11 @@ int nx2_svc(u64 *r, u32 n) {
     }
     if (n == 0x16) {
         session_forget((u32)r[0]);  // CloseHandle
+#ifdef NX2_LOADER
+        mpa_thread_del((u32)r[0]);
+        mpa_track_u32_del(mpa_tmems, MPA_TMEMS, (u32)r[0]);
+        mpa_track_u32_del(mpa_events, MPA_EVENTS, (u32)r[0]);
+#endif
         if (nx2_bcat_is_prog_handle((u32)r[0])) {
             nx2_bcat_close_prog_handle(&bcat_state, (u32)r[0]);
             r[0] = 0;
@@ -1042,18 +1324,17 @@ int nx2_svc(u64 *r, u32 n) {
             // (The program, as told: its modules and 2 MB, 128 MB at the most. A Switch game's HeapDef has a "Program" heap of
             // 87040 KB (85 MB) and modules of 70 MB: told of 128 MB it ended itself at the check, and told of its modules and
             // 16 MB (86 MB) as well; logs and its HeapDef, 2026-11-26.)
-            static u64 program;
-            if (!program) {
+            if (!vam_program_bytes) {
                 u64 bytes = 2ull << 20;
                 for (unsigned k = 0; k < nx2_module_count; k++) bytes += nx2_modules[k].end;
                 bytes = (bytes + 0xFFFFF) & ~0xFFFFFull;
-                program = bytes < (128ull << 20) ? bytes : (128ull << 20);
-                nx2_log("[nx2] the game is told its program is %u MB of the memory in use (its modules, and 2 MB)\n", program >> 20);
+                vam_program_bytes = bytes < (128ull << 20) ? bytes : (128ull << 20);
+                nx2_log("[nx2] the game is told its program is %u MB of the memory in use (its modules, and 2 MB)\n", vam_program_bytes >> 20);
             }
             // (Memory in use counts the heap the game has set, as on its console: nn::os::QueryMemoryInfo takes the heap from it
             // to find the program's size, and with the program alone said to be in use after the game had set a heap of 7242 MB,
             // that came out below nothing and the same game ended itself at the same check; log, 2026-11-26.)
-            r[0] = 0, r[1] = program + (type == 6 || type == 21 ? heap_max : heap_now);
+            r[0] = 0, r[1] = vam_program_bytes + (type == 6 || type == 21 ? heap_max : heap_now);
             return 1;
         }
 #endif
@@ -1086,14 +1367,24 @@ int nx2_svc(u64 *r, u32 n) {
     }
     case 0x04: {  // MapMemory(to, from, size): done here, so that a refusal is seen (a thread's stack is mapped so by the SDK)
         const u32 rc = svcMapMemory((void *)r[0], (void *)r[1], r[2]);
+#ifdef NX2_LOADER
+        if (!rc) mpa_track_map_add(r[0], r[1], r[2]);
+#endif
         static u32 maps;
         const u32 count = __atomic_add_fetch(&maps, 1, __ATOMIC_RELAXED);
         if (rc || (nx2_debug && r[2] > 0x100000)) nx2_log("[svc] MapMemory %u: %x bytes of %p to %p: %x%s\n", (u64)count, r[2], r[1], r[0], (u64)rc, rc ? " (REFUSED)" : "");
         r[0] = rc;
         return 1;
     }
+#ifdef NX2_LOADER
+    case 0x05: {  // UnmapMemory(dst, src, size)
+        const u32 rc = svcUnmapMemory((void *)r[0], (void *)r[1], r[2]);
+        if (!rc) mpa_track_map_del(r[0], r[1], r[2]);
+        r[0] = rc;
+        return 1;
+    }
+#endif
     case 0x08: {  // CreateThread(out handle, entry, argument, stack top, priority, core): done here, so that what the kernel says is seen
-        static u32 made;
         if (nx2_debug) {
             const char *em = "?";
             u64 eo = r[1] & ((1ull << 39) - 1);
@@ -1102,8 +1393,11 @@ int nx2_svc(u64 *r, u32 n) {
         }
         Handle h = 0;
         const u32 rc = svcCreateThread(&h, (ThreadFunc)r[1], (void *)r[2], (void *)r[3], (int)r[4], (int)r[5]);
-        const u32 count = __atomic_add_fetch(&made, 1, __ATOMIC_RELAXED);
+        const u32 count = __atomic_add_fetch(&threads_made, 1, __ATOMIC_RELAXED);
         if (!rc && count <= sizeof nx2_threads / sizeof *nx2_threads) nx2_threads[count - 1] = h;  // (for the watcher, loader.c)
+#ifdef NX2_LOADER
+        if (!rc) mpa_thread_add(h);
+#endif
 #ifdef __SWITCH2__
         // (A thread the game asks no core for, "the default one": the system here has that be core 0 alone for every such thread,
         // and a game whose threads were made to share three cores had them all take turns on one. A game makes 46
@@ -1149,22 +1443,24 @@ int nx2_svc(u64 *r, u32 n) {
                 r[0] = 0;
                 return 1;
             }
+#ifdef NX2_LOADER
+        mpa_thread_mark_started((u32)r[0]);
+#endif
         return 0;
     case 0x2C:
     case 0x2D: {  // MapPhysicalMemory, UnmapPhysicalMemory(address, size): done here, so that what the kernel says is seen
         const u32 rc = n == 0x2C ? svcMapPhysicalMemory((void *)r[0], r[1]) : svcUnmapPhysicalMemory((void *)r[0], r[1]);
-        static u64 mapped;
         static u32 said;
         u64 now;
         if (rc) {
-            now = __atomic_load_n(&mapped, __ATOMIC_RELAXED);
+            now = __atomic_load_n(&phys_mapped, __ATOMIC_RELAXED);
         } else if (n == 0x2C) {
-            now = __atomic_add_fetch(&mapped, r[1], __ATOMIC_RELAXED);
+            now = __atomic_add_fetch(&phys_mapped, r[1], __ATOMIC_RELAXED);
         } else {
-            u64 cur = __atomic_load_n(&mapped, __ATOMIC_RELAXED);
+            u64 cur = __atomic_load_n(&phys_mapped, __ATOMIC_RELAXED);
             do {
                 now = cur > r[1] ? cur - r[1] : 0;
-            } while (!__atomic_compare_exchange_n(&mapped, &cur, now, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+            } while (!__atomic_compare_exchange_n(&phys_mapped, &cur, now, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
         }
         const u32 k = __atomic_add_fetch(&said, 1, __ATOMIC_RELAXED);
         // (A refusal is said the first sixteen times and then at each power of two, not every time: a line's caller waits until
@@ -1196,6 +1492,12 @@ int nx2_svc(u64 *r, u32 n) {
     case 0x45: {  // CreateEvent(out writable handle, out readable handle): done here, so that what the kernel says is seen
         Handle w = 0, rd = 0;
         const u32 rc = svcCreateEvent(&w, &rd);
+#ifdef NX2_LOADER
+        if (!rc) {
+            mpa_track_u32_add(mpa_events, MPA_EVENTS, w);
+            mpa_track_u32_add(mpa_events, MPA_EVENTS, rd);
+        }
+#endif
         static u32 made;
         const u32 k = __atomic_add_fetch(&made, 1, __ATOMIC_RELAXED);
         if (rc || (k & (k - 1)) == 0) nx2_log("[svc] CreateEvent %u: %x%s (handles %x, %x)\n", (u64)k, (u64)rc, rc ? " (REFUSED)" : "", (u64)w, (u64)rd);
@@ -1205,6 +1507,9 @@ int nx2_svc(u64 *r, u32 n) {
     case 0x15: {  // CreateTransferMemory(out handle, address, size, access): done here, so that what the kernel says is seen
         Handle h = 0;
         const u32 rc = svcCreateTransferMemory(&h, (void *)r[1], r[2], (u32)r[3]);
+#ifdef NX2_LOADER
+        if (!rc) mpa_track_u32_add(mpa_tmems, MPA_TMEMS, h);
+#endif
         static u32 said;
         if (rc || __atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 16)
             nx2_log("[svc] CreateTransferMemory of %x bytes at %x, access %u: %x%s\n", r[2], r[1], r[3], (u64)rc, rc ? " (REFUSED)" : "");
@@ -1213,12 +1518,23 @@ int nx2_svc(u64 *r, u32 n) {
     }
     case 0x13: {  // MapSharedMemory(handle, address, size, access)
         const u32 rc = svcMapSharedMemory((Handle)r[0], (void *)r[1], r[2], (u32)r[3]);
+#ifdef NX2_LOADER
+        if (!rc) mpa_track_shmem_add((u32)r[0], r[1], r[2]);
+#endif
         static u32 said;
         if (rc || __atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 16)
             nx2_log("[svc] MapSharedMemory of %x bytes at %x, access %u: %x%s\n", r[2], r[1], r[3], (u64)rc, rc ? " (REFUSED)" : "");
         r[0] = rc;
         return 1;
     }
+#ifdef NX2_LOADER
+    case 0x14: {  // UnmapSharedMemory(handle, address, size)
+        const u32 rc = svcUnmapSharedMemory((Handle)r[0], (void *)r[1], r[2]);
+        if (!rc) mpa_track_shmem_del((u32)r[0], r[1], r[2]);
+        r[0] = rc;
+        return 1;
+    }
+#endif
 #ifdef __SWITCH2__
     case 0x0F: {  // SetThreadCoreMask(thread, core, mask)
         if (!nx2_pin) {
@@ -1394,6 +1710,311 @@ int nx2_svc(u64 *r, u32 n) {
         r[0] = 0;
         return 1;
     }
+#ifdef NX2_LOADER
+    case 0x1C:  // WaitProcessWideKeyAtomic(mutex_addr, cv_key, tag, timeout)
+        r[21] = (u64)mpa_wait_enter(1, r[0], r[1]);
+        return 0;
+    case 0x34:  // WaitForAddress(address, arb_type, value, timeout)
+        r[21] = (u64)mpa_wait_enter(2, r[0], 0);
+        return 0;
+    case 0x1A:  // ArbitrateLock(owner_handle, mutex_addr, tag)
+        r[21] = (u64)mpa_wait_enter(3, r[1], r[0]);
+        return 0;
+#endif
     default: return 0;
     }
 }
+
+#ifdef NX2_LOADER
+void nx2_svc_mpa_cleanup(void) {
+    // 1. Signal all game threads to self-exit via svcExitThread on SVC entry/return, and wake every blocked thread
+    // (WaitSynchronization via svcCancelSynchronization, WaitProcessWideKeyAtomic via svcSignalProcessWideKey,
+    // WaitForAddress via svcSignalToAddress) so KThread objects terminate cleanly and leave ZERO ghost waiters
+    // in Horizon's KConditionVariable / KAddressArbiter wait trees when the next program reuses virtual addresses!
+    __atomic_store_n(&nx2_mpa_shutting_down, 1, __ATOMIC_SEQ_CST);
+    const u32 main_h = envGetMainThreadHandle();
+
+    u32 exited = 0, unstarted = 0, paused = 0, closed_thr = 0;
+    // Close any threads that were created but never started first.
+    for (u32 k = 0; k < MPA_THREADS; k++) {
+        const u32 h = mpa_threads[k];
+        if (h && !mpa_thread_started[k]) {
+            if (R_SUCCEEDED(svcCloseHandle(h))) closed_thr++;
+            mpa_threads[k] = 0;
+            unstarted++;
+        }
+    }
+
+    // Wake and reap all started game threads (breaks immediately once all have exited; max ~250 ms).
+    u32 wake_passes = 0;
+    for (u32 pass = 0; pass < 50; pass++) {
+        wake_passes = pass + 1;
+        u32 alive = 0;
+        for (u32 k = 0; k < MPA_THREADS; k++) {
+            const u32 h = mpa_threads[k];
+            if (!h) continue;
+            s32 idx = -1;
+            const Handle hh = h;
+            if (R_SUCCEEDED(svcWaitSynchronization(&idx, &hh, 1, 0))) {
+                if (R_SUCCEEDED(svcCloseHandle(h))) closed_thr++;
+                mpa_threads[k] = 0, mpa_thread_started[k] = 0;
+                exited++;
+            } else {
+                svcCancelSynchronization(h);
+                alive++;
+            }
+        }
+        if (!alive) break;
+
+        for (u32 k = 0; k < MPA_WAITS; k++) {
+            const u32 kind = __atomic_load_n(&nx2_mpa_waits[k].kind, __ATOMIC_ACQUIRE);
+            if (!kind || kind == 0xFFu) continue;
+            const u64 a1 = nx2_mpa_waits[k].addr1;
+            const u64 a2 = nx2_mpa_waits[k].addr2;
+            MemoryInfo mi = {0};
+            u32 pi = 0;
+            if (kind == 1) {  // 0x1C WaitProcessWideKeyAtomic(mutex=a1, cv=a2)
+                if (a2 && R_SUCCEEDED(svcQueryMemory(&mi, &pi, a2)) && (mi.type & 0xFFu) != MemType_Unmapped)
+                    svcSignalProcessWideKey((void *)a2, -1);
+                if (pass >= 2 && a1 && R_SUCCEEDED(svcQueryMemory(&mi, &pi, a1)) &&
+                    (mi.type & 0xFFu) != MemType_Unmapped && (mi.perm & Perm_Rw) == Perm_Rw &&
+                    ((*(const u32 *)a1) & 0x3FFFFFFFu) == main_h)
+                    svcArbitrateUnlock((void *)a1);
+            } else if (kind == 2) {  // 0x34 WaitForAddress(addr=a1)
+                if (a1 && R_SUCCEEDED(svcQueryMemory(&mi, &pi, a1)) && (mi.type & 0xFFu) != MemType_Unmapped)
+                    svcSignalToAddress((void *)a1, SignalType_Signal, 0, -1);
+            } else if (kind == 3) {  // 0x1A ArbitrateLock(mutex=a1, owner=a2)
+                if (pass >= 2 && a1 && R_SUCCEEDED(svcQueryMemory(&mi, &pi, a1)) &&
+                    (mi.type & 0xFFu) != MemType_Unmapped && (mi.perm & Perm_Rw) == Perm_Rw &&
+                    ((*(const u32 *)a1) & 0x3FFFFFFFu) == main_h)
+                    svcArbitrateUnlock((void *)a1);
+            }
+        }
+        svcSleepThread(5000000ull);  // 5 ms
+    }
+
+    // Fallback safety net: pause any stubborn thread that still did not self-exit.
+    for (u32 k = 0; k < MPA_THREADS; k++) {
+        const u32 h = mpa_threads[k];
+        if (!h) continue;
+        if (R_SUCCEEDED(svcSetThreadActivity(h, ThreadActivity_Paused))) {
+            paused++;
+            nx2_log("[mpa] WARNING: thread %x did not self-exit after %u passes; paused as fallback\n", (u64)h, (u64)wake_passes);
+        }
+    }
+    if (paused) svcSleepThread(5000000ull);  // 5 ms settle
+    for (u32 k = 0; k < MPA_WAITS; k++) nx2_mpa_waits[k].kind = 0, nx2_mpa_waits[k].addr1 = 0, nx2_mpa_waits[k].addr2 = 0;
+
+    // 2. Unmap SharedMemory mappings BEFORE closing their handles in sessions[].
+    u32 unmapped_shm = 0;
+    for (u32 k = 0; k < MPA_SHMEMS; k++) {
+        if (!mpa_shmems[k].size) continue;
+        if (R_SUCCEEDED(svcUnmapSharedMemory(mpa_shmems[k].handle, (void *)mpa_shmems[k].addr, mpa_shmems[k].size))) unmapped_shm++;
+        mpa_shmems[k].size = 0;
+    }
+
+    // 3. Unmap MapMemory regions (thread stacks, etc.) BEFORE unloading ldr:ro modules (e.g. sdk BSS holds thread stacks!).
+    u32 unmapped_mem = 0;
+    for (u32 k = 0; k < MPA_MAPS; k++) {
+        if (!mpa_maps[k].size) continue;
+        if (R_SUCCEEDED(svcUnmapMemory((void *)mpa_maps[k].dst, (void *)mpa_maps[k].src, mpa_maps[k].size))) unmapped_mem++;
+        mpa_maps[k].size = 0;
+    }
+
+    // 4. Unwind any per-process am locks/settings leaked by the departing sub-program BEFORE closing appletOE
+    // (Horizon's am tracks ExitLock / HomeButton blocks / RestartMessage on the per-process Applet object, so
+    // an in-process switch from a sub-program that called nn::oe::EnterExitRequestHandlingSection() would otherwise
+    // leave exit_lock_count > 0 for the next program and cause HOME -> Close to hang 15s and time out as an error!).
+#ifdef __SWITCH2__
+    if (mpa_exit_lock_depth > 0) {
+        Result urc = 0;
+        const s32 count = mpa_exit_lock_depth;
+        for (s32 k = 0; k < count; k++) urc = appletUnlockExit();
+        nx2_log("[mpa] unwound %d leaked ExitLock(s) (ISelfController::UnlockExit) -> %x\n", (s64)count, (u64)urc);
+        mpa_exit_lock_depth = 0;
+    }
+    if (mpa_home_block_all > 0) {
+        const Result hrc = appletEndBlockingHomeButtonShortAndLongPressed();
+        nx2_log("[mpa] unwound leaked HomeButton short+long block -> %x\n", (u64)hrc);
+        mpa_home_block_all = 0;
+    }
+    if (mpa_home_block_short > 0) {
+        const Result hrc = appletEndBlockingHomeButton();
+        nx2_log("[mpa] unwound leaked HomeButton short block -> %x\n", (u64)hrc);
+        mpa_home_block_short = 0;
+    }
+    if (mpa_managed_layer) {
+        Service *sc = appletGetServiceSession_SelfController();
+        if (sc && serviceIsActive(sc)) {
+            const Result drc = serviceDispatchIn(sc, 41, mpa_managed_layer);  // DestroyManagedDisplayLayer
+            nx2_log("[mpa] DestroyManagedDisplayLayer(%x) -> %x\n", mpa_managed_layer, (u64)drc);
+        }
+        mpa_managed_layer = 0;
+    }
+    appletSetRestartMessageEnabled(false);
+    appletSetAutoSleepDisabled(false);
+    appletSetFocusHandlingMode(AppletFocusHandlingMode_SuspendHomeSleep);
+#endif
+    // Close all game-opened IPC sessions/handles (keeping libounce's own sm:, fsp-srv, ldr:ro intact),
+    // and close libounce's appletOE session (appletExit) so am/vi release any pinned display/TransferMemory pages
+    // BEFORE AliasRegion unmap and heap shrink.
+    const Handle h_sm = serviceIsActive(smGetServiceSession()) ? smGetServiceSession()->session : 0;
+    const Handle h_fs = serviceIsActive(fsGetServiceSession()) ? fsGetServiceSession()->session : 0;
+    const Handle h_ro = smGetServiceOverride(smEncodeName("ldr:ro"));
+#ifdef __SWITCH2__
+    Service *ap_srv = appletGetServiceSession_Proxy();
+    const Handle h_ap = (ap_srv && serviceIsActive(ap_srv)) ? ap_srv->session : applet_host;
+#else
+    const Handle h_ap = 0;
+#endif
+    u32 closed_sess = 0;
+    for (u32 k = 0; k < SESSIONS; k++) {
+        const u32 h = sessions[k].handle;
+        if (!h || h == h_sm || h == h_fs || h == h_ro || h == h_ap || STOOD_HANDLE(h)) continue;
+        if (nx2_bcat_is_prog_handle(h) || nx2_bcat_is_event_handle(h)) continue;
+        if (R_SUCCEEDED(svcCloseHandle(h))) closed_sess++;
+        sessions[k].handle = 0, sessions[k].name[0] = 0;
+    }
+    appletExit();
+#ifdef __SWITCH2__
+    applet_host = 0, applet_sdk = 0, applet_proxy = 0, applet_state = 0, applet_self = 0, applet_funcs = 0, applet_event = 0;
+#endif
+    // Give remote services (gsv, am, vi, nvdrv, hid, aud:u) time to drop their references to display/TransferMemory/DeviceMapped pages.
+    svcSleepThread(80000000ull);  // 80 ms
+
+    // 5. Close TransferMemory, Event, and any remaining fallback-paused Thread handles.
+    u32 closed_tmem = 0, closed_ev = 0;
+    for (u32 k = 0; k < MPA_TMEMS; k++) {
+        if (!mpa_tmems[k]) continue;
+        if (R_SUCCEEDED(svcCloseHandle(mpa_tmems[k]))) closed_tmem++;
+        mpa_tmems[k] = 0;
+    }
+    for (u32 k = 0; k < MPA_EVENTS; k++) {
+        if (!mpa_events[k]) continue;
+        if (R_SUCCEEDED(svcCloseHandle(mpa_events[k]))) closed_ev++;
+        mpa_events[k] = 0;
+    }
+    for (u32 k = 0; k < MPA_THREADS; k++) {
+        if (!mpa_threads[k]) continue;
+        if (R_SUCCEEDED(svcCloseHandle(mpa_threads[k]))) closed_thr++;
+        mpa_threads[k] = 0, mpa_thread_started[k] = 0;
+    }
+
+    // 6. Unload dynamic (ro.c) and static (whole.c / merge.c) ldr:ro modules now that stacks/tmems are unlocked.
+    nx2_ro_unload_all();
+    nx2_unmap_modules();
+
+    // 7. Unmap all MapPhysicalMemory chunks in AliasRegion (Horizon maps physical memory as MemType_Heap = 5).
+    // Retry briefly if vi/nvdrv is still asynchronously releasing swapchain DeviceMapped buffers.
+    u64 phys_unmapped = 0, phys_failed_bytes = 0;
+    u32 phys_chunks = 0, phys_failed = 0;
+    u64 alias_addr = 0, alias_size = 0;
+    if (R_SUCCEEDED(svcGetInfo(&alias_addr, InfoType_AliasRegionAddress, CUR_PROCESS_HANDLE, 0)) &&
+        R_SUCCEEDED(svcGetInfo(&alias_size, InfoType_AliasRegionSize, CUR_PROCESS_HANDLE, 0)) && alias_size) {
+        const u64 alias_end = alias_addr + alias_size;
+        for (u32 pass = 0; pass < 6; pass++) {
+            if (pass) svcSleepThread(50000000ull);  // 50 ms between retries
+            phys_failed = 0, phys_failed_bytes = 0;
+            for (u64 at = alias_addr; at < alias_end;) {
+                MemoryInfo mi = {0};
+                u32 pi = 0;
+                if (R_FAILED(svcQueryMemory(&mi, &pi, at)) || mi.addr + mi.size <= at) break;
+                const u64 next = mi.addr + mi.size;
+                const u32 mtype = mi.type & 0xFFu;
+                if (mtype == MemType_Heap || mtype == MemType_Normal) {
+#ifdef __SWITCH2__
+                    if (mi.attr & 0x20u) {
+                        extern const u32 nx2_svc_stubs[];
+                        ((u64 (*)(u64, u64, u64, u64))(nx2_svc_stubs + 2 * 0x80))(mi.addr, mi.size, 0x20u, 0);
+                    }
+#endif
+                    if (mi.attr & MemAttr_IsUncached)
+                        svcSetMemoryAttribute((void *)mi.addr, mi.size, MemAttr_IsUncached, 0);
+                    if (mi.perm != Perm_Rw)
+                        svcSetMemoryPermission((void *)mi.addr, mi.size, Perm_Rw);
+                    const Result urc = svcUnmapPhysicalMemory((void *)mi.addr, mi.size);
+                    if (R_SUCCEEDED(urc)) {
+                        phys_unmapped += mi.size;
+                        phys_chunks++;
+                    } else {
+                        phys_failed++;
+                        phys_failed_bytes += mi.size;
+                        if (pass == 5 && phys_failed <= 12)
+                            nx2_log("[mpa]   AliasRegion unmap failed: %x (%x bytes, type %u, attr %x, perm %x) -> %x\n",
+                                    mi.addr, mi.size, (u64)mtype, (u64)mi.attr, (u64)mi.perm, (u64)urc);
+                    }
+                } else if (mtype != MemType_Unmapped) {
+                    phys_failed++;
+                    phys_failed_bytes += mi.size;
+                    if (pass == 5 && phys_failed <= 12)
+                        nx2_log("[mpa]   AliasRegion non-heap chunk: %x (%x bytes, type %u, attr %x, perm %x)\n",
+                                mi.addr, mi.size, (u64)mtype, (u64)mi.attr, (u64)mi.perm);
+                }
+                at = next;
+            }
+            if (!phys_failed) break;
+        }
+    }
+
+    // 8. Shrink the game's live kernel heap back down to live_host so heap_back() can reclaim the full heap.
+    Result heap_rc = 0;
+    if (live_base && heap_now) {
+        const u64 g_start = live_base + live_host, g_end = g_start + heap_now;
+        for (u64 at = g_start; at < g_end;) {
+            MemoryInfo mi = {0};
+            u32 pi = 0;
+            if (R_FAILED(svcQueryMemory(&mi, &pi, at)) || mi.addr + mi.size <= at) break;
+            const u64 next = mi.addr + mi.size;
+            if ((mi.type & 0xFFu) == MemType_Heap) {
+#ifdef __SWITCH2__
+                if (mi.attr & 0x20u) {
+                    extern const u32 nx2_svc_stubs[];
+                    ((u64 (*)(u64, u64, u64, u64))(nx2_svc_stubs + 2 * 0x80))(mi.addr, mi.size, 0x20u, 0);
+                }
+#endif
+                if (mi.attr & MemAttr_IsUncached)
+                    svcSetMemoryAttribute((void *)mi.addr, mi.size, MemAttr_IsUncached, 0);
+                if (mi.perm != Perm_Rw)
+                    svcSetMemoryPermission((void *)mi.addr, mi.size, Perm_Rw);
+            }
+            at = next;
+        }
+        void *at = NULL;
+        heap_rc = svcSetHeapSize(&at, live_host);
+        if (R_SUCCEEDED(heap_rc)) heap_now = 0;
+    }
+
+    u64 mem_total = 0, mem_used = 0;
+    svcGetInfo(&mem_total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&mem_used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    nx2_log("[mpa] cleanup: threads exited %u, unstarted %u, paused %u (closed %u, %u passes); closed %u sessions, %u tmems, %u events; unmapped %u maps, %u shmems, %u MB phys (%u chunks, %u failed / %u KB); heap shrink -> %x; mem %u/%u MB used\n",
+            (u64)exited, (u64)unstarted, (u64)paused, (u64)closed_thr, (u64)wake_passes,
+            (u64)closed_sess, (u64)closed_tmem, (u64)closed_ev,
+            (u64)unmapped_mem, (u64)unmapped_shm, phys_unmapped >> 20, (u64)phys_chunks, (u64)phys_failed, phys_failed_bytes >> 10,
+            (u64)heap_rc, mem_used >> 20, mem_total >> 20);
+    nx2_log_flush();
+
+    // 9. Reset per-program SVC/IPC/applet tracking state for in-process MPA reload.
+    for (u32 k = 0; k < sizeof counts / sizeof *counts; k++) counts[k] = 0;
+    for (u32 k = 0; k < sizeof nx2_threads / sizeof *nx2_threads; k++) nx2_threads[k] = 0;
+    threads_made = 0;
+    phys_mapped = 0;
+#ifdef NX2_GAME_MB
+    vam_program_bytes = 0;
+#endif
+    for (u32 k = 0; k < SESSIONS; k++) sessions[k].handle = 0, sessions[k].name[0] = 0;
+    session_next = 0;
+    for (u64 k = 0; k < sizeof bcat_state; k++) ((u8 *)&bcat_state)[k] = 0;
+    for (u64 k = 0; k < sizeof stood; k++) ((u8 *)stood)[k] = 0;
+    stood_count = 0, stood_objects = 0;
+    held_count = 0;
+    heap_size_called = 0;
+    verbose = 0, budget = 1500, bytes_budget = 80;
+    refused_service[0] = 0;
+#ifdef __SWITCH2__
+    applet_sdk = 0, applet_host = 0, applet_proxy = 0, applet_state = 0, applet_self = 0, applet_funcs = 0, applet_event = 0;
+    applet_message = 1;
+#endif
+    __atomic_store_n(&nx2_mpa_shutting_down, 0, __ATOMIC_RELEASE);
+}
+#endif

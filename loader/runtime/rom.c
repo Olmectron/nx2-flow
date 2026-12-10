@@ -464,9 +464,10 @@ static const u8 *data_bounds(const u8 *m, u64 *buf, u64 *buf_size, const u8 **en
 }
 static const u8 *data_of(const u8 *m, u64 *buf, u64 *buf_size) { return data_bounds(m, buf, buf_size, NULL); }
 
-// Program index of the loaded title (low byte of its 16-hex-digit title id in loader builds, or 0 otherwise).
+// Program index of the loaded title (active MPA sub-program index, or low byte of its 16-hex-digit title id in loader builds).
 static u32 rom_program_index(void) {
 #ifdef NX2_LOADER
+    if (nx2_mpa_program > 0) return nx2_mpa_program;
     u32 idx = 0;
     for (int k = 0; k < 16; k++) {
         const char c = nx2_game_id[k];
@@ -1117,3 +1118,25 @@ void nx2_save_after(u8 *m, int how) {
 // (the same two for svc.c's own answers)
 const u8 *nx2_ipc_data(const u8 *m, u64 *buf, u64 *buf_size) { return data_of(m, buf, buf_size); }
 void nx2_ipc_answer(u8 *m, u32 result, const u8 *raw, u32 raw_size, u32 object) { answer(m, result, raw, raw_size, object); }
+
+#ifdef NX2_LOADER
+void nx2_rom_reset(void) {
+    if (host_fs && host_fs->s.session) {
+        for (u32 k = 0; k < LENT; k++) {
+            if (lent[k].real && lent[k].fs == 0) {
+                Service tmp = {.session = host_fs->s.session, .own_handle = 0, .object_id = lent[k].real};
+                serviceClose(&tmp);
+            }
+        }
+    }
+    memset(lent, 0, sizeof lent);
+    memset(cross_roots, 0, sizeof cross_roots);
+    memset(save_objects, 0, sizeof save_objects);
+    memset(images, 0, sizeof images);
+    image_count = 1;
+    rom_logged = 0;
+    save_logged = 0;
+    mods.on = 0;
+    mods.size = 0;
+}
+#endif

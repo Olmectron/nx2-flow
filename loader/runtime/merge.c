@@ -248,6 +248,8 @@ int nx2_merge_plan(const char *wish) {
     return 0;
 }
 
+static u64 merged_at;
+
 // The image handed to the loader service, after the modules kept whole (whole.c), and each merged module told where it is.
 int nx2_merge_map(void *ro_service) {
     Service *ro = ro_service;
@@ -275,6 +277,7 @@ int nx2_merge_map(void *ro_service) {
         nx2_log_flush();
         return -1;
     }
+    merged_at = at;
     for (unsigned i = 0; i < merged.count; i++) {
         Nx2Module *m = &nx2_modules[merged.of[i]];
         m->text = (u8 *)at + merged.text_at[i], m->data = (u8 *)at + merged.data_at[i];
@@ -282,5 +285,16 @@ int nx2_merge_map(void *ro_service) {
     }
     nx2_log_flush();
     return 0;
+}
+
+void nx2_merge_unmap(void *ro_service) {
+    Service *ro = ro_service;
+    if (!merged_at) return;
+    const struct {
+        u64 pid, address;
+    } in = {0, merged_at};
+    const Result rc = serviceDispatchIn(ro, 1, in, .in_send_pid = true);
+    nx2_log("[mpa] unmap merged image at %p -> %x\n", merged_at, (u64)rc);
+    merged_at = 0;
 }
 #endif
