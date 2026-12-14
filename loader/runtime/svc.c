@@ -656,7 +656,8 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
         r[0] = 0;
         return;
     }
-    if (who[0] == 'a' && who[1] == 'o' && who[2] == 'c' && nx2_aoc_ipc(m)) {  // its add-on content, likewise
+    if (who[0] == 'a' && who[1] == 'o' && who[2] == 'c' && who[3] == ':' && who[4] == 'u' && !who[5] &&
+        nx2_aoc_ipc(m)) {  // its add-on content, likewise (root aoc:u only; sub-sessions like aoc:u.100 are separate interfaces)
         r[0] = 0;
         return;
     }
