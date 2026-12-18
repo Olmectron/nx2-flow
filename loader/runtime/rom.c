@@ -688,7 +688,11 @@ static u32 save_logged;
 // The objects the host's session hands back are the host's too: each is given a number of the port's before the game sees it.
 #define LENT_OBJECT 0x4E585300u
 #define LENT 96
+#define MULTI_COMMIT_OBJECT 0x4E584D00u
+#define MULTI_COMMIT_MAX 8
 #define CROSS_ROOTS 8
+static u8 multi_commit_used[MULTI_COMMIT_MAX];
+static u32 multi_commit_lock;
 static struct {
     u32 refs;
     char path[64];
@@ -845,6 +849,40 @@ u32 nx2_get_save_data_size(s64 *out_data, s64 *out_journal, const void *uid, u32
     return real ? real(out_data, out_journal, uid) : 0x2EE202;
 }
 
+u32 nx2_extend_device_save_data(s64 data_size, s64 journal_size) {
+    if (data_size < 0 || journal_size < 0) return 0x2EE202;
+    __atomic_store_n(&extended_save_data_size, data_size, __ATOMIC_RELAXED);
+    __atomic_store_n(&extended_save_journal_size, journal_size, __ATOMIC_RELAXED);
+    __atomic_store_n(&save_extended, 1, __ATOMIC_RELEASE);
+    nx2_log("[save] ExtendDeviceSaveData(data=%u MB, journal=%u MB): answered here (SD-backed save)\n",
+            (u64)data_size >> 20, (u64)journal_size >> 20);
+    return 0;
+}
+
+u32 nx2_get_device_save_data_size(s64 *out_data, s64 *out_journal, u32 (*real)(s64 *, s64 *)) {
+    if (__atomic_load_n(&save_extended, __ATOMIC_ACQUIRE)) {
+        if (out_data) *out_data = __atomic_load_n(&extended_save_data_size, __ATOMIC_RELAXED);
+        if (out_journal) *out_journal = __atomic_load_n(&extended_save_journal_size, __ATOMIC_RELAXED);
+        return 0;
+    }
+#ifdef NX2_LOADER
+    if (nx2_game_save_data_size > 0 || nx2_game_save_journal_size > 0) {
+        if (out_data) *out_data = nx2_game_save_data_size;
+        if (out_journal) *out_journal = nx2_game_save_journal_size;
+        return 0;
+    }
+#endif
+    if (nx2_has_sd_save_fs()) {
+        s64 data = 0, journal = 0;
+        const s64 minimum = 256ll << 20;
+        const u32 rc = real ? real(&data, &journal) : 0;
+        if (out_data) *out_data = rc || data < minimum ? minimum : data;
+        if (out_journal) *out_journal = rc || journal < minimum ? minimum : journal;
+        return 0;
+    }
+    return real ? real(out_data, out_journal) : 0x2EE202;
+}
+
 static u64 current_game_title_id(void) {
 #ifdef NX2_LOADER
     return nx2_game_title_id;
@@ -853,9 +891,27 @@ static u64 current_game_title_id(void) {
 #endif
 }
 
+static u32 save_extra_flags;
+
+static int send_buf_of(const u8 *m, u32 idx, u64 *addr, u64 *size) {
+    const u32 w0 = rd32(m), w1 = rd32(m + 4);
+    if (idx >= (w0 >> 20 & 15)) return 0;
+    u32 o = 8;
+    if (w1 >> 31) {
+        const u32 s = rd32(m + o);
+        o += 4 + ((s & 1) ? 8 : 0) + ((s >> 1 & 15) + (s >> 5 & 15)) * 4;
+    }
+    o += (w0 >> 16 & 15) * 8 + idx * 12;
+    if (o + 12 > 0x100) return 0;
+    const u32 size_lo = rd32(m + o), addr_lo = rd32(m + o + 4), hi = rd32(m + o + 8);
+    *addr = addr_lo | (u64)(hi >> 28 & 15) << 32 | (u64)(hi >> 2 & 7) << 36;
+    *size = size_lo | (u64)(hi >> 24 & 15) << 32;
+    return 1;
+}
+
 // Non-zero when application_id names a different title than the running game (and the host title it was started over).
 static int is_other_title(u64 app_id) {
-    if (!app_id) return 0;  // FS_SAVEDATA_CURRENT_APPLICATIONID
+    if (!app_id || app_id == ~1ull) return 0;  // 0 (FS_SAVEDATA_CURRENT_APPLICATIONID) or -2 (current program in ExtraData queries)
     const u64 game = current_game_title_id();
     if (game && (app_id == game || app_id == (game & ~0xFFFull))) return 0;
     if (game && (game >> 56) == 0x04 && (game & 0xFFFull) != 0 &&
@@ -996,6 +1052,25 @@ int nx2_save_before(u8 *m, char (*paths)[0x301], u32 *handle) {
     const u32 kind = d[0], object = rd32(d + 4);
     const int has_cmd = rd32(d + 16) == 0x49434653;  // "SFCI"
     const u32 cmd = has_cmd ? rd32(d + 24) : ~0u;
+    if (object >= MULTI_COMMIT_OBJECT && object < MULTI_COMMIT_OBJECT + MULTI_COMMIT_MAX) {
+        const u32 k = object - MULTI_COMMIT_OBJECT;
+        if (kind == 2) {
+            nx2_spin_lock(&multi_commit_lock);
+            multi_commit_used[k] = 0;
+            __atomic_store_n(&multi_commit_lock, 0, __ATOMIC_RELEASE);
+            answer(m, 0, NULL, 0, 0);
+            return 3;
+        }
+        if (kind == 1 && has_cmd && (cmd == 1 || cmd == 2)) {  // Add(IFileSystem), Commit()
+            static u32 mc_logged;
+            if (cmd == 2 && mc_logged < 8)
+                mc_logged++, nx2_log("[save] MultiCommitManager::Commit (command 2): answered here (SD-backed save)\n");
+            answer(m, 0, NULL, 0, 0);
+            return 3;
+        }
+        answer(m, 0x2EE202, NULL, 0, 0);
+        return 3;
+    }
     if (object >= LENT_OBJECT && object < LENT_OBJECT + LENT && lent[object - LENT_OBJECT].real) {  // one of the host's, lent
         const u32 k = object - LENT_OBJECT;
         if (lent[k].fs) {
@@ -1041,6 +1116,76 @@ int nx2_save_before(u8 *m, char (*paths)[0x301], u32 *handle) {
             nx2_log("[save] the SDK asks how large the game's cache storage is (command 34): told of 2 GB\n");
             answer(m, 0, sizes, sizeof sizes, 0);
             return 3;
+        }
+        // OpenMultiCommitManager (command 1200): nn::fs::Commit(names, count) opens an IMultiCommitManager on fsp-srv
+        // and calls Add() with each mounted IFileSystem's domain object ID. Because SD-backed saves use virtual lent
+        // object IDs (LENT_OBJECT), passing them to the real fsp-srv session causes Horizon OS to close the session
+        // with 0xF601 (Animal Crossing: New Horizons 3.0.0 on Save & Exit).
+        if (kind == 1 && has_cmd && cmd == 1200) {
+            u32 id = 0;
+            nx2_spin_lock(&multi_commit_lock);
+            for (u32 k = 0; k < MULTI_COMMIT_MAX && !id; k++)
+                if (!multi_commit_used[k]) multi_commit_used[k] = 1, id = MULTI_COMMIT_OBJECT + k;
+            __atomic_store_n(&multi_commit_lock, 0, __ATOMIC_RELEASE);
+            answer(m, id ? 0 : 0x2EE202, NULL, 0, id);
+            return 3;
+        }
+        // Read/WriteSaveDataFileSystemExtraData*BySaveDataAttribute (commands 69, 70, 71):
+        // nn::fs::GetSaveDataRestoreFlag calls command 71 (with application_id = -2 for the current title).
+        // Because SD-backed saves have no matching NAND save entry, Horizon OS returns 0x7d402 (TargetNotFound)
+        // and the game's SDK aborts (Animal Crossing: New Horizons 3.0.0 on Save & Exit).
+        if (kind == 1 && has_cmd && (cmd == 69 || cmd == 70 || cmd == 71) && d + 104 <= m + 0x100) {
+            const u64 app_id = rd64(d + 40);
+            if (!is_other_title(app_id)) {
+                static u32 extra_logged;
+                if (cmd == 70) {
+                    u64 extra_a = 0, extra_sz = 0, mask_a = 0, mask_sz = 0;
+                    if (send_buf_of(m, 0, &extra_a, &extra_sz) && send_buf_of(m, 1, &mask_a, &mask_sz) &&
+                        extra_a && mask_a && extra_sz >= sizeof(FsSaveDataExtraData) && mask_sz >= sizeof(FsSaveDataExtraData)) {
+                        const u32 val = rd32((const u8 *)extra_a + offsetof(FsSaveDataExtraData, flags));
+                        const u32 msk = rd32((const u8 *)mask_a + offsetof(FsSaveDataExtraData, flags));
+                        u32 cur = __atomic_load_n(&save_extra_flags, __ATOMIC_RELAXED);
+                        __atomic_store_n(&save_extra_flags, (cur & ~msk) | (val & msk), __ATOMIC_RELAXED);
+                    }
+                    if (extra_logged < 8)
+                        extra_logged++, nx2_log("[save] the SDK writes save extra data (command 70): answered here (flags=%x)\n",
+                                                (u64)__atomic_load_n(&save_extra_flags, __ATOMIC_RELAXED));
+                    answer(m, 0, NULL, 0, 0);
+                    return 3;
+                }
+                if (buf && buf_size >= sizeof(FsSaveDataExtraData)) {
+                    FsSaveDataExtraData ed;
+                    u8 *raw = (u8 *)&ed;
+                    for (u32 k = 0; k < sizeof ed; k++) raw[k] = 0;
+                    for (u32 k = 0; k < sizeof(FsSaveDataAttribute); k++) raw[k] = d[40 + k];
+                    const u64 tid = current_game_title_id();
+                    if (tid && (!ed.attr.application_id || ed.attr.application_id == ~1ull)) ed.attr.application_id = tid;
+                    ed.owner_id = tid ? tid : host_title_id;
+                    ed.flags = __atomic_load_n(&save_extra_flags, __ATOMIC_RELAXED);
+                    if (__atomic_load_n(&save_extended, __ATOMIC_ACQUIRE)) {
+                        ed.data_size = __atomic_load_n(&extended_save_data_size, __ATOMIC_RELAXED);
+                        ed.journal_size = __atomic_load_n(&extended_save_journal_size, __ATOMIC_RELAXED);
+                    }
+#ifdef NX2_LOADER
+                    else if (nx2_game_save_data_size > 0 || nx2_game_save_journal_size > 0) {
+                        ed.data_size = nx2_game_save_data_size;
+                        ed.journal_size = nx2_game_save_journal_size;
+                    }
+#endif
+                    u8 *out = (u8 *)buf;
+                    for (u64 k = 0; k < buf_size; k++) out[k] = 0;
+                    u64 mask_a = 0, mask_sz = 0;
+                    const u8 *mask = (cmd == 71 && send_buf_of(m, 0, &mask_a, &mask_sz) && mask_a && mask_sz >= sizeof ed)
+                                         ? (const u8 *)mask_a
+                                         : NULL;
+                    for (u32 k = 0; k < sizeof ed; k++) out[k] = mask ? (u8)(raw[k] & mask[k]) : raw[k];
+                }
+                if (extra_logged < 8)
+                    extra_logged++, nx2_log("[save] the SDK asks for save extra data (command %u): answered here (flags=%x)\n",
+                                            (u64)cmd, (u64)__atomic_load_n(&save_extra_flags, __ATOMIC_RELAXED));
+                answer(m, 0, NULL, 0, 0);
+                return 3;
+            }
         }
         if (kind != 1 || !has_cmd || (cmd != 51 && cmd != 53)) return 0;  // OpenSaveDataFileSystem, and the read-only one
         // In both cmd 51 and cmd 53, raw input starts at d+32: u8 save_data_space_id (padded to 8 bytes), followed at d+40 by

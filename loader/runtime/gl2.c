@@ -742,6 +742,10 @@ static u32 (*real_get_save_data_size)(s64 *, s64 *, const void *);
 static u32 get_save_data_size_watched(s64 *out_data, s64 *out_journal, const void *uid) {
     return nx2_get_save_data_size(out_data, out_journal, uid, real_get_save_data_size);
 }
+static u32 (*real_get_device_save_data_size)(s64 *, s64 *);
+static u32 get_device_save_data_size_watched(s64 *out_data, s64 *out_journal) {
+    return nx2_get_device_save_data_size(out_data, out_journal, real_get_device_save_data_size);
+}
 
 static u32 (*real_read_file)(u64 *, u64, s64, void *, u64);
 static u32 read_file_for_sd_saves(u64 *out_read, u64 handle, s64 offset, void *buffer, u64 size) {
@@ -864,6 +868,12 @@ void *nx2_override(const char *name) {
         if (!strcmp(name, "_ZN2nn2fs15GetSaveDataSizeEPlS1_RKNS_7account3UidE")) {
             real_get_save_data_size = (u32 (*)(s64 *, s64 *, const void *))nx2_symbol(name);
             if (real_get_save_data_size) return get_save_data_size_watched;
+        }
+        if (!strcmp(name, "_ZN2nn2fs20ExtendDeviceSaveDataEll"))
+            return nx2_extend_device_save_data;
+        if (!strcmp(name, "_ZN2nn2fs21GetDeviceSaveDataSizeEPlS1_")) {
+            real_get_device_save_data_size = (u32 (*)(s64 *, s64 *))nx2_symbol(name);
+            if (real_get_device_save_data_size) return get_device_save_data_size_watched;
         }
         if (!strcmp(name, "_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm")) {
             real_read_file = (u32 (*)(u64 *, u64, s64, void *, u64))nx2_symbol(name);
