@@ -176,11 +176,11 @@ static const char *session_name(u32 h) {
         if (sessions[k].handle == h) return sessions[k].name;
     return "?";
 }
-// (the sessions the port answers for: the file system's, the applet's, add-on content's, the loader's, bcat's, and sm: itself)
+// (the sessions the port answers for: the file system's, the applet's, add-on content's, account's, the loader's, bcat's, and sm: itself)
 static int session_kept(const char *n) {
     return (n[0] == 'f' && n[1] == 's' && n[2] == 'p') || (n[0] == 'a' && n[1] == 'p' && n[2] == 'p') || (n[0] == 'a' && n[1] == 'o' && n[2] == 'c') ||
-           (n[0] == 'l' && n[1] == 'd' && n[2] == 'r') || (n[0] == 'b' && n[1] == 'c' && n[2] == 'a' && n[3] == 't') ||
-           (n[0] == 's' && n[1] == 'm' && n[2] == ':') || n[0] == '~';
+           (n[0] == 'a' && n[1] == 'c' && n[2] == 'c' && n[3] == ':') || (n[0] == 'l' && n[1] == 'd' && n[2] == 'r') ||
+           (n[0] == 'b' && n[1] == 'c' && n[2] == 'a' && n[3] == 't') || (n[0] == 's' && n[1] == 'm' && n[2] == ':') || n[0] == '~';
 }
 static int made_object(const char *n) {  // ("aoc:u.100": what a service's command 100 gave, not the service)
     while (*n && *n != '.') n++;
@@ -776,9 +776,20 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
     // "no launch property": an emulator gives none to a homebrew program, where a console started over a game has the game's. For
     // tries in one, of what comes after it; a game then has no user's account of the system's, the preselected user aside.)
     // (game.c reads the file as the game is opened: no C library here)
+    // Also block StoreSaveDataThumbnail (110) and ClearSaveDataThumbnail (111) on acc:u*/acc:su so the running game
+    // does not overwrite the donor host title's save thumbnail shown in Horizon OS's user selection menu.
     extern int nx2_accok;
     Nx2BcatReq acc_req;
-    const int acc_req_ok = nx2_accok && starts(who, "acc:u") && nx2_bcat_parse_req(m, &acc_req) && acc_req.cmd == 140;
+    const int acc_parsed = (starts(who, "acc:u") || starts(who, "acc:su")) && nx2_bcat_parse_req(m, &acc_req);
+    if (acc_parsed && (acc_req.type == 4u || acc_req.type == 6u) && acc_req.has_sfci &&
+        (acc_req.cmd == 110u || acc_req.cmd == 111u)) {
+        nx2_bcat_reply_ok(m, acc_req.is_domain);
+        nx2_log("[ipc] %s command %u (%s): ignored so the donor title's save thumbnail isn't overwritten\n", who, (u64)acc_req.cmd,
+                acc_req.cmd == 110u ? "StoreSaveDataThumbnail" : "ClearSaveDataThumbnail");
+        r[0] = 0;
+        return;
+    }
+    const int acc_req_ok = nx2_accok && acc_parsed && starts(who, "acc:u") && acc_req.cmd == 140;
     const int is_bcat = starts(who, "bcat");
     Nx2BcatReq bcat_req;
     int bcat_req_ok = 0;
