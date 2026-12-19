@@ -1863,6 +1863,7 @@ static void mpa_try_register_external(u32 idx, const char *candidate, const char
 
 void nx2_mpa_scan_programs(const char *base_path) {
     memset(mpa_programs, 0, sizeof mpa_programs);
+    nx2_mpa_enabled = 0;
     mpa_base_title = nx2_game_title_id;
     snprintf(mpa_base_display_version, sizeof mpa_base_display_version, "%s", nx2_game_display_version);
     mpa_base_save_data_size = nx2_game_save_data_size;
@@ -1950,6 +1951,14 @@ void nx2_mpa_scan_programs(const char *base_path) {
             closedir(dp);
         }
     }
+    for (u32 idx = 1; idx < MPA_MAX_PROGRAMS; idx++) {
+        if (mpa_programs[idx].mode) {
+            nx2_mpa_enabled = 1;
+            break;
+        }
+    }
+    if (nx2_mpa_enabled)
+        nx2_log("[mpa] multi-program title detected: MPA hooks enabled\n");
 }
 
 int nx2_game_has_program(u32 index) {

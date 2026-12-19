@@ -249,7 +249,7 @@ int nx2_map_modules(void) {
             nx2_log_flush();
             return -1;
         }
-        if (whole_mapped_count < 16) whole_mapped[whole_mapped_count++] = at;
+        if (nx2_mpa_enabled && whole_mapped_count < 16) whole_mapped[whole_mapped_count++] = at;
         m->text = (u8 *)at + shift, m->data = m->text + m->data_off;
         nx2_log("[load] %s: whole, at %p (its image at %p): code %x bytes, read-only data from %x, data from %x, bss from %x, ends at %x; %u system calls\n", m->name,
                 (u64)m->text, at, im->ro_off, im->ro_off, m->data_off, rw_end, m->end, (u64)im->nsvcs);

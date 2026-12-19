@@ -1307,6 +1307,8 @@ void nx2_rom_reset(void) {
     memset(lent, 0, sizeof lent);
     memset(cross_roots, 0, sizeof cross_roots);
     memset(save_objects, 0, sizeof save_objects);
+    memset(multi_commit_used, 0, sizeof multi_commit_used);
+    multi_commit_lock = 0;
     memset(images, 0, sizeof images);
     image_count = 1;
     rom_logged = 0;

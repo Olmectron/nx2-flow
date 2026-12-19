@@ -165,7 +165,8 @@ static struct {
 static u32 session_next, session_lock;
 u32 nx2_threads[96];  // the game's threads' handles, in the order they were made (0: not made, or more than these)
 
-// Referenced from svc_entry.s in all builds (always 0 outside NX2_LOADER MPA teardown).
+// Referenced from svc_entry.s in all builds (always 0 for single-program titles and non-loader ports).
+int nx2_mpa_enabled;
 volatile u32 nx2_mpa_shutting_down;
 #define MPA_WAITS 256
 typedef struct {
@@ -528,22 +529,22 @@ static void applet_answered(const u8 *m, u32 type, u32 handle, u32 asked_obj, u3
         applet_event = handle;
     }
 #ifdef NX2_LOADER
-    else if (applet_self && asked_obj == applet_self && asked_cmd == 1) {  // ISelfController::LockExit
+    else if (nx2_mpa_enabled && applet_self && asked_obj == applet_self && asked_cmd == 1) {  // ISelfController::LockExit
         const s32 depth = __atomic_add_fetch(&mpa_exit_lock_depth, 1, __ATOMIC_RELAXED);
         nx2_log("[mpa] ISelfController::LockExit() (depth=%d)\n", (s64)depth);
-    } else if (applet_self && asked_obj == applet_self && asked_cmd == 2) {  // ISelfController::UnlockExit
+    } else if (nx2_mpa_enabled && applet_self && asked_obj == applet_self && asked_cmd == 2) {  // ISelfController::UnlockExit
         const s32 depth = __atomic_sub_fetch(&mpa_exit_lock_depth, 1, __ATOMIC_RELAXED);
         if (depth < 0) __atomic_store_n(&mpa_exit_lock_depth, 0, __ATOMIC_RELAXED);
         nx2_log("[mpa] ISelfController::UnlockExit() (depth=%d)\n", (s64)(depth < 0 ? 0 : depth));
-    } else if (applet_funcs && asked_obj == applet_funcs && asked_cmd == 30) {  // BeginBlockingHomeButtonShortAndLongPressed
+    } else if (nx2_mpa_enabled && applet_funcs && asked_obj == applet_funcs && asked_cmd == 30) {  // BeginBlockingHomeButtonShortAndLongPressed
         __atomic_add_fetch(&mpa_home_block_all, 1, __ATOMIC_RELAXED);
-    } else if (applet_funcs && asked_obj == applet_funcs && asked_cmd == 31) {  // EndBlockingHomeButtonShortAndLongPressed
+    } else if (nx2_mpa_enabled && applet_funcs && asked_obj == applet_funcs && asked_cmd == 31) {  // EndBlockingHomeButtonShortAndLongPressed
         if (__atomic_sub_fetch(&mpa_home_block_all, 1, __ATOMIC_RELAXED) < 0) __atomic_store_n(&mpa_home_block_all, 0, __ATOMIC_RELAXED);
-    } else if (applet_funcs && asked_obj == applet_funcs && asked_cmd == 32) {  // BeginBlockingHomeButton
+    } else if (nx2_mpa_enabled && applet_funcs && asked_obj == applet_funcs && asked_cmd == 32) {  // BeginBlockingHomeButton
         __atomic_add_fetch(&mpa_home_block_short, 1, __ATOMIC_RELAXED);
-    } else if (applet_funcs && asked_obj == applet_funcs && asked_cmd == 33) {  // EndBlockingHomeButton
+    } else if (nx2_mpa_enabled && applet_funcs && asked_obj == applet_funcs && asked_cmd == 33) {  // EndBlockingHomeButton
         if (__atomic_sub_fetch(&mpa_home_block_short, 1, __ATOMIC_RELAXED) < 0) __atomic_store_n(&mpa_home_block_short, 0, __ATOMIC_RELAXED);
-    } else if (applet_self && asked_obj == applet_self && asked_cmd == 40 && is_dom && d + 0x28 <= m + 0x100) {  // CreateManagedDisplayLayer
+    } else if (nx2_mpa_enabled && applet_self && asked_obj == applet_self && asked_cmd == 40 && is_dom && d + 0x28 <= m + 0x100) {  // CreateManagedDisplayLayer
         mpa_managed_layer = (u64)rd32(d + 0x20) | (u64)rd32(d + 0x24) << 32;
         nx2_log("[mpa] recorded managed display layer %x\n", mpa_managed_layer);
     }
@@ -614,7 +615,7 @@ static int applet_ipc(u8 *m, u32 *h, u32 type, u32 cmd, u32 *asked_obj, u32 *ask
         *asked_cmd = cmd;
         *is_receive = applet_state && object == applet_state && cmd == 1;  // (ReceiveMessage: the system's messages to the program)
 #ifdef NX2_LOADER
-        if (applet_self && object == applet_self && cmd == 41) mpa_managed_layer = 0;  // DestroyManagedDisplayLayer
+        if (nx2_mpa_enabled && applet_self && object == applet_self && cmd == 41) mpa_managed_layer = 0;  // DestroyManagedDisplayLayer
 #endif
     }
 #ifdef NX2_LOADER
@@ -994,7 +995,7 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
     if (!is_sm && !q && type >= 16 && !log && !COMPAT) {
         const u32 rc = svcSendSyncRequest(h);
 #ifdef NX2_LOADER
-        if (!rc) {
+        if (nx2_mpa_enabled && !rc) {
             const u32 got = answer_handle(m);
             if (got) {
                 session_set(got, who, NULL, type);
@@ -1061,7 +1062,7 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
             const u32 spec_kind = q + 20 <= m + 0x100 ? rd32(q + 16) : 0;
             const u64 spec_val = q + 32 <= m + 0x100 ? ((u64)rd32(q + 24) | (u64)rd32(q + 28) << 32) : 0;
 #ifdef NX2_LOADER
-            if ((spec_kind == 0 && spec_val <= 0xFF && nx2_game_has_program((u32)spec_val)) || spec_kind == 2) {
+            if (nx2_mpa_enabled && ((spec_kind == 0 && spec_val <= 0xFF && nx2_game_has_program((u32)spec_val)) || spec_kind == 2)) {
                 const u32 target = spec_kind == 2 ? nx2_mpa_program : (u32)spec_val;
                 nx2_log("[mpa] ExecuteProgram(kind=%u, value=%x): switching from program %u to program %u\n",
                         (u64)spec_kind, spec_val, (u64)nx2_mpa_program, (u64)target);
@@ -1080,7 +1081,7 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
     }
 #ifdef NX2_LOADER
     // IApplicationFunctions::GetPreviousProgramIndex (command 123): returns s32 previous program index (-1 on initial launch).
-    if (who[0] == 'a' && who[1] == 'p' && who[2] == 'p' && who[3] == 'l' && who[4] == 'e' && who[5] == 't' && q && cmd == 123 &&
+    if (nx2_mpa_enabled && who[0] == 'a' && who[1] == 'p' && who[2] == 'p' && who[3] == 'l' && who[4] == 'e' && who[5] == 't' && q && cmd == 123 &&
         (type == 4 || type == 6) && !(rd32(m) >> 16)) {
         u64 b, bs;
         const u8 *d = nx2_ipc_data(m, &b, &bs);
@@ -1178,7 +1179,7 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
     const int own_net = is_sm && cmd == 1 && nx2_remote_net() && starts(text, "bsd:");
     const int asks_service = is_sm && cmd == 1, forced = asks_service && (own_net || (nx2_refuse[0] && listed(nx2_refuse, text)));
 #ifdef NX2_LOADER
-    const int is_acc_open = (type == 4 || type == 6) && cmd == 101 &&
+    const int is_acc_open = nx2_mpa_enabled && (type == 4 || type == 6) && cmd == 101 &&
                             who[0] == 'a' && who[1] == 'c' && who[2] == 'c' && who[3] == ':' && who[4] == 'u' && who[5] == '0';
 #else
     const int is_acc_open = 0;
@@ -1491,7 +1492,7 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
         } else {
             session_set(got, who, NULL, cmd);
 #ifdef NX2_LOADER
-            mpa_record_extra_handles(m, who, cmd);
+            if (nx2_mpa_enabled) mpa_record_extra_handles(m, who, cmd);
 #endif
         }
     }
@@ -1558,7 +1559,7 @@ void nx2_wide_switch(int on) { (void)on; }
 #endif
 int nx2_svc(u64 *r, u32 n) {
 #ifdef NX2_LOADER
-    if (__builtin_expect(__atomic_load_n(&nx2_mpa_pending, __ATOMIC_ACQUIRE), 0)) nx2_mpa_check_main();
+    if (__builtin_expect(nx2_mpa_enabled && __atomic_load_n(&nx2_mpa_pending, __ATOMIC_ACQUIRE), 0)) nx2_mpa_check_main();
 #endif
 #ifdef __SWITCH2__
     if (n == 0x0b) nx2_vsync_tick();  // (SleepThread)
@@ -1659,9 +1660,11 @@ int nx2_svc(u64 *r, u32 n) {
         }
 #endif
 #ifdef NX2_LOADER
-        mpa_thread_del((u32)r[0]);
-        mpa_track_u32_del(mpa_tmems, MPA_TMEMS, (u32)r[0]);
-        mpa_track_u32_del(mpa_events, MPA_EVENTS, (u32)r[0]);
+        if (nx2_mpa_enabled) {
+            mpa_thread_del((u32)r[0]);
+            mpa_track_u32_del(mpa_tmems, MPA_TMEMS, (u32)r[0]);
+            mpa_track_u32_del(mpa_events, MPA_EVENTS, (u32)r[0]);
+        }
 #endif
         if (nx2_bcat_is_prog_handle((u32)r[0])) {
             nx2_bcat_close_prog_handle(&bcat_state, (u32)r[0]);
@@ -1810,7 +1813,7 @@ int nx2_svc(u64 *r, u32 n) {
     case 0x04: {  // MapMemory(to, from, size): done here, so that a refusal is seen (a thread's stack is mapped so by the SDK)
         const u32 rc = svcMapMemory((void *)r[0], (void *)r[1], r[2]);
 #ifdef NX2_LOADER
-        if (!rc) mpa_track_map_add(r[0], r[1], r[2]);
+        if (nx2_mpa_enabled && !rc) mpa_track_map_add(r[0], r[1], r[2]);
 #endif
         static u32 maps;
         const u32 count = __atomic_add_fetch(&maps, 1, __ATOMIC_RELAXED);
@@ -1820,6 +1823,7 @@ int nx2_svc(u64 *r, u32 n) {
     }
 #ifdef NX2_LOADER
     case 0x05: {  // UnmapMemory(dst, src, size)
+        if (!nx2_mpa_enabled) return 0;
         const u32 rc = svcUnmapMemory((void *)r[0], (void *)r[1], r[2]);
         if (!rc) mpa_track_map_del(r[0], r[1], r[2]);
         r[0] = rc;
@@ -1838,7 +1842,7 @@ int nx2_svc(u64 *r, u32 n) {
         const u32 count = __atomic_add_fetch(&threads_made, 1, __ATOMIC_RELAXED);
         if (!rc && count <= sizeof nx2_threads / sizeof *nx2_threads) nx2_threads[count - 1] = h;  // (for the watcher, loader.c)
 #ifdef NX2_LOADER
-        if (!rc) mpa_thread_add(h);
+        if (nx2_mpa_enabled && !rc) mpa_thread_add(h);
 #endif
 #ifdef __SWITCH2__
         // (A thread the game asks no core for, "the default one": the system here has that be core 0 alone for every such thread,
@@ -1894,7 +1898,7 @@ int nx2_svc(u64 *r, u32 n) {
                 return 1;
             }
 #ifdef NX2_LOADER
-        mpa_thread_mark_started((u32)r[0]);
+        if (nx2_mpa_enabled) mpa_thread_mark_started((u32)r[0]);
 #endif
         return 0;
     case 0x2C:
@@ -1946,7 +1950,7 @@ int nx2_svc(u64 *r, u32 n) {
         Handle w = 0, rd = 0;
         const u32 rc = svcCreateEvent(&w, &rd);
 #ifdef NX2_LOADER
-        if (!rc) {
+        if (nx2_mpa_enabled && !rc) {
             mpa_track_u32_add(mpa_events, MPA_EVENTS, w);
             mpa_track_u32_add(mpa_events, MPA_EVENTS, rd);
         }
@@ -1961,7 +1965,7 @@ int nx2_svc(u64 *r, u32 n) {
         Handle h = 0;
         const u32 rc = svcCreateTransferMemory(&h, (void *)r[1], r[2], (u32)r[3]);
 #ifdef NX2_LOADER
-        if (!rc) mpa_track_u32_add(mpa_tmems, MPA_TMEMS, h);
+        if (nx2_mpa_enabled && !rc) mpa_track_u32_add(mpa_tmems, MPA_TMEMS, h);
 #endif
         static u32 said;
         if (rc || __atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 16)
@@ -1973,7 +1977,7 @@ int nx2_svc(u64 *r, u32 n) {
     case 0x14: {  // UnmapSharedMemory(handle, address, size): the controllers' memory no longer read once the game gives it up
         if (r[1] == nx2_hid_shmem) nx2_hid_shmem = 0;
         const u32 rc = svcUnmapSharedMemory((Handle)r[0], (void *)r[1], r[2]);
-        if (!rc) mpa_track_shmem_del((u32)r[0], r[1], r[2]);
+        if (nx2_mpa_enabled && !rc) mpa_track_shmem_del((u32)r[0], r[1], r[2]);
         r[0] = rc;
         return 1;
     }
@@ -1986,7 +1990,7 @@ int nx2_svc(u64 *r, u32 n) {
             nx2_hid_shmem = r[1];
             nx2_log("[svc] the controllers' shared memory is at %x (the overlay reads its buttons there)\n", r[1]);
         }
-        if (!rc) mpa_track_shmem_add((u32)r[0], r[1], r[2]);
+        if (nx2_mpa_enabled && !rc) mpa_track_shmem_add((u32)r[0], r[1], r[2]);
 #endif
         static u32 said;
         if (rc || __atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 16)
@@ -2208,13 +2212,13 @@ int nx2_svc(u64 *r, u32 n) {
     }
 #ifdef NX2_LOADER
     case 0x1C:  // WaitProcessWideKeyAtomic(mutex_addr, cv_key, tag, timeout)
-        r[21] = (u64)mpa_wait_enter(1, r[0], r[1]);
+        if (nx2_mpa_enabled) r[21] = (u64)mpa_wait_enter(1, r[0], r[1]);
         return 0;
     case 0x34:  // WaitForAddress(address, arb_type, value, timeout)
-        r[21] = (u64)mpa_wait_enter(2, r[0], 0);
+        if (nx2_mpa_enabled) r[21] = (u64)mpa_wait_enter(2, r[0], 0);
         return 0;
     case 0x1A:  // ArbitrateLock(owner_handle, mutex_addr, tag)
-        r[21] = (u64)mpa_wait_enter(3, r[1], r[0]);
+        if (nx2_mpa_enabled) r[21] = (u64)mpa_wait_enter(3, r[1], r[0]);
         return 0;
 #endif
     default: return 0;

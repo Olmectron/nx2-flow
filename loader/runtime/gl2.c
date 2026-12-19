@@ -990,6 +990,8 @@ void nx2_gl_reset(void) {
     real_vsnprintf = NULL;
     real_create_thread = NULL;
     real_get_save_data_size = NULL;
+    real_get_device_save_data_size = NULL;
+    real_read_file = NULL;
 }
 #endif
 #endif

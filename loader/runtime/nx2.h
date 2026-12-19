@@ -105,6 +105,7 @@ u32 nx2_game_aoc_read(u32 which, u64 offset, u8 *to, u64 size, u64 *got);
 #define NX2_DIR "sdmc:" NX2_HOME "/"
 #define NX2_F(name) (NX2_DIR name)       // a file of the port's folder
 #endif
+extern int nx2_mpa_enabled;  // 1 only when the opened title has more than one program (0 for all single-program titles and ports)
 
 // One module of the game. Addresses are the module's own (0 = its first byte of code) unless they are pointers. Code and read-only
 // data are at text, as they were; data and bss, which followed them at data_off, are at data.
