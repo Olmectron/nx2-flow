@@ -868,7 +868,7 @@ mpa_reload:
     }
 #ifdef NX2_LOADER
     if (!mpa_reloaded) nx2_preselected_capture();
-    mpa_restore_user_channel();
+    if (nx2_mpa_enabled) mpa_restore_user_channel();
 #else
     nx2_preselected_capture();
 #endif
@@ -925,70 +925,72 @@ mpa_reload:
     nx2_host_capture();
 #endif
 #ifdef NX2_LOADER
-    svcGetThreadId(&mpa_main_tid, envGetMainThreadHandle());
-    memcpy(mpa_saved_tls, (const u8 *)armGetTls() + 0x120, sizeof mpa_saved_tls);
-    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(mpa_saved_tpidr_el0));
-    if (setjmp(mpa_jmp) != 0) {
-        // Restored onto the original loader stack on the main thread after ExecuteProgram().
-        // Perform a complete in-process teardown and reload into mpa_target without returning to hbloader.
-        memcpy((u8 *)armGetTls() + 0x120, mpa_saved_tls, sizeof mpa_saved_tls);
-        __asm__ volatile("msr tpidr_el0, %0" :: "r"(mpa_saved_tpidr_el0));
-        nx2_watch_stop();
-        nx2_log("[mpa] in-process switch: program %u -> program %u\n", (u64)nx2_mpa_program, (u64)mpa_target);
-        nx2_log_flush();
-        mpa_save_user_channel();
-        if (mpa_main_stack_dst && mpa_main_stack_src && mpa_main_stack_size) {
-            const Result urc = svcUnmapMemory((void *)mpa_main_stack_dst, mpa_main_stack_src, mpa_main_stack_size);
-            nx2_log("[mpa] unmap custom main stack at %p -> %x\n", mpa_main_stack_dst, (u64)urc);
-            mpa_main_stack_src = NULL, mpa_main_stack_dst = 0, mpa_main_stack_size = 0;
-        }
-        nx2_svc_mpa_cleanup();
-        nx2_game_close();
-        nx2_rom_reset();
-        nx2_loader_reset();
-        nx2_peek_reset();
-#ifdef __SWITCH2__
-        nx2_nvn_watch_reset();
-        nx2_gl_reset();
-#endif
-        nx2_vam_reset();
-        nx2_log("[mpa] re-initializing appletOE in-process...\n");
-        nx2_log_flush();
-        Result arc = appletInitialize();
-        for (int tries = 0; R_FAILED(arc) && tries < 5; tries++) {
-            nx2_log("[mpa] appletInitialize try %d -> %x (retrying)\n", (s64)tries, (u64)arc);
+    if (nx2_mpa_enabled) {
+        svcGetThreadId(&mpa_main_tid, envGetMainThreadHandle());
+        memcpy(mpa_saved_tls, (const u8 *)armGetTls() + 0x120, sizeof mpa_saved_tls);
+        __asm__ volatile("mrs %0, tpidr_el0" : "=r"(mpa_saved_tpidr_el0));
+        if (setjmp(mpa_jmp) != 0) {
+            // Restored onto the original loader stack on the main thread after ExecuteProgram().
+            // Perform a complete in-process teardown and reload into mpa_target without returning to hbloader.
+            memcpy((u8 *)armGetTls() + 0x120, mpa_saved_tls, sizeof mpa_saved_tls);
+            __asm__ volatile("msr tpidr_el0, %0" :: "r"(mpa_saved_tpidr_el0));
+            nx2_watch_stop();
+            nx2_log("[mpa] in-process switch: program %u -> program %u\n", (u64)nx2_mpa_program, (u64)mpa_target);
             nx2_log_flush();
-            svcSleepThread(50000000ull);
-            arc = appletInitialize();
-        }
-        Service *ap_proxy = appletGetServiceSession_Proxy();
-        nx2_log("[mpa] appletInitialize() -> %x (type=%d, proxy session=%x, obj=%u)\n",
-                (u64)arc, (s64)appletGetAppletType(),
-                (u64)(ap_proxy ? ap_proxy->session : 0), (u64)(ap_proxy ? ap_proxy->object_id : 0));
-        nx2_log_flush();
-        if (R_FAILED(arc)) {
-            nx2_log("[mpa] cannot re-open appletOE (%x): stopping cleanly\n", (u64)arc);
-            nx2_exit();
-        }
-        if (mpa_heap_host_init && heap_was) {
-            void *at = NULL;
-            const Result grc = svcSetHeapSize(&at, mpa_heap_host_init);
-            nx2_log("[mpa] restore loader heap room (%u MB) -> %x\n", mpa_heap_host_init >> 20, (u64)grc);
-            nx2_log_flush();
-            if (R_SUCCEEDED(grc)) {
-                heap_host = mpa_heap_host_init;
-                heap_given = heap_was - mpa_heap_host_init;
-                nx2_big_at = mpa_big_at_init;
-                nx2_big_size = mpa_big_size_init;
-                nx2_big_reset();
+            mpa_save_user_channel();
+            if (mpa_main_stack_dst && mpa_main_stack_src && mpa_main_stack_size) {
+                const Result urc = svcUnmapMemory((void *)mpa_main_stack_dst, mpa_main_stack_src, mpa_main_stack_size);
+                nx2_log("[mpa] unmap custom main stack at %p -> %x\n", mpa_main_stack_dst, (u64)urc);
+                mpa_main_stack_src = NULL, mpa_main_stack_dst = 0, mpa_main_stack_size = 0;
             }
+            nx2_svc_mpa_cleanup();
+            nx2_game_close();
+            nx2_rom_reset();
+            nx2_loader_reset();
+            nx2_peek_reset();
+#ifdef __SWITCH2__
+            nx2_nvn_watch_reset();
+#endif
+            nx2_gl_reset();
+            nx2_vam_reset();
+            nx2_log("[mpa] re-initializing appletOE in-process...\n");
+            nx2_log_flush();
+            Result arc = appletInitialize();
+            for (int tries = 0; R_FAILED(arc) && tries < 5; tries++) {
+                nx2_log("[mpa] appletInitialize try %d -> %x (retrying)\n", (s64)tries, (u64)arc);
+                nx2_log_flush();
+                svcSleepThread(50000000ull);
+                arc = appletInitialize();
+            }
+            Service *ap_proxy = appletGetServiceSession_Proxy();
+            nx2_log("[mpa] appletInitialize() -> %x (type=%d, proxy session=%x, obj=%u)\n",
+                    (u64)arc, (s64)appletGetAppletType(),
+                    (u64)(ap_proxy ? ap_proxy->session : 0), (u64)(ap_proxy ? ap_proxy->object_id : 0));
+            nx2_log_flush();
+            if (R_FAILED(arc)) {
+                nx2_log("[mpa] cannot re-open appletOE (%x): stopping cleanly\n", (u64)arc);
+                nx2_exit();
+            }
+            if (mpa_heap_host_init && heap_was) {
+                void *at = NULL;
+                const Result grc = svcSetHeapSize(&at, mpa_heap_host_init);
+                nx2_log("[mpa] restore loader heap room (%u MB) -> %x\n", mpa_heap_host_init >> 20, (u64)grc);
+                nx2_log_flush();
+                if (R_SUCCEEDED(grc)) {
+                    heap_host = mpa_heap_host_init;
+                    heap_given = heap_was - mpa_heap_host_init;
+                    nx2_big_at = mpa_big_at_init;
+                    nx2_big_size = mpa_big_size_init;
+                    nx2_big_reset();
+                }
+            }
+            nx2_mpa_prev_program = (s32)nx2_mpa_program;
+            nx2_mpa_program = mpa_target;
+            mpa_reloaded = 1;
+            nx2_log("[mpa] === starting in-process program %u (prev %d) ===\n", (u64)nx2_mpa_program, (s64)nx2_mpa_prev_program);
+            nx2_log_flush();
+            goto mpa_reload;
         }
-        nx2_mpa_prev_program = (s32)nx2_mpa_program;
-        nx2_mpa_program = mpa_target;
-        mpa_reloaded = 1;
-        nx2_log("[mpa] === starting in-process program %u (prev %d) ===\n", (u64)nx2_mpa_program, (s64)nx2_mpa_prev_program);
-        nx2_log_flush();
-        goto mpa_reload;
     }
     if (main_stack_src && main_stack_size) {
         u64 reg_addr = 0, reg_size = 0;

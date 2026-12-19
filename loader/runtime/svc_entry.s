@@ -62,6 +62,25 @@ nx2_svc_entry:
     stp x17, x18, [sp, #128]
     stp x29, x30, [sp, #144]
     str x16, [sp, #160]
+    // Single-program fast path: skip all MPA teardown/wait-tracker checks when nx2_mpa_enabled == 0.
+    adrp x9, nx2_mpa_enabled
+    ldr w10, [x9, :lo12:nx2_mpa_enabled]
+    cbnz w10, .Lmpa_svc_entry
+    mov x0, sp
+    mov w1, w16
+    OWN_STACK nx2_svc
+    cbnz w0, 2f
+    ldr x16, [sp, #160]
+    adrp x17, nx2_svc_stubs
+    add x17, x17, :lo12:nx2_svc_stubs
+    add x17, x17, x16, lsl #3
+    ldp x0, x1, [sp, #0]
+    ldp x2, x3, [sp, #16]
+    ldp x4, x5, [sp, #32]
+    ldp x6, x7, [sp, #48]
+    blr x17
+    b 3f
+.Lmpa_svc_entry:
     mov x9, #-1
     str x9, [sp, #168]          // r[21]: active MPA wait-tracker slot (-1 = none)
     // If MPA teardown is in progress, exit this game thread cleanly before touching OWN_STACK or game SVCs
