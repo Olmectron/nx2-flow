@@ -59,6 +59,26 @@ int nx2_nup_meta_first_fact(const u8 *meta, u64 meta_size);
 int nx2_nup_meta_save_sizes(const u8 *meta, u64 meta_size, int first_fact, s64 *out_data, s64 *out_journal);
 int nx2_nup_meta_startup_user_account(const u8 *meta, u64 meta_size, int first_fact, int *out_mode);
 int nx2_game_open(const char *nup_path);  // 0: the game's NUP file was read and its modules are in memory
+void nx2_game_close(void);                // close NUP file handles before MPA reload
+extern u32 nx2_mpa_program;               // active program index (0 = base, 1+ = sub-program)
+extern s32 nx2_mpa_prev_program;          // previous program index (-1 = initial launch)
+int nx2_game_has_program(u32 index);      // 1 if program `index` is available (embedded or external sibling NUP)
+void nx2_mpa_scan_programs(const char *base_nup_path);  // discover embedded & external sibling sub-program NUPs at startup
+const char *nx2_mpa_program_path(u32 index);            // resolved NUP path for program `index` (or NULL)
+int nx2_mpa_request(u32 target);          // trigger MPA reload into `target` (does not return on main thread)
+void nx2_mpa_check_main(void);            // called at top of nx2_svc when an MPA switch is pending from a worker thread
+extern volatile u32 nx2_mpa_pending;      // 1 when a worker thread requested an MPA switch
+void nx2_svc_mpa_cleanup(void);           // pause game threads, close game IPC sessions, unmap game memory
+void nx2_unmap_modules(void);             // unload ldr:ro modules mapped by whole.c / merge.c
+void nx2_ro_unload_all(void);             // unload dynamic ldr:ro modules tracked by ro.c
+void nx2_watch_stop(void);                // join and close watcher thread before MPA reload
+void nx2_big_reset(void);                 // reset big bump allocator before in-process MPA reload
+void nx2_rom_reset(void);                 // reset rom/save tracking before in-process MPA reload
+void nx2_loader_reset(void);              // reset symbol table/relocation state before in-process MPA reload
+void nx2_peek_reset(void);                // clear cached debug symbol pointers before in-process MPA reload
+void nx2_nvn_watch_reset(void);           // clear cached NVN pointers before in-process MPA reload
+void nx2_gl_reset(void);                  // clear cached gl2 pointers before in-process MPA reload
+void nx2_vam_reset(void);                 // clear VAM pool tracking before in-process MPA reload
 extern u8 *nx2_big_at;                    // the stretch of the program's memory kept for the loader's large pieces (game.c)
 extern u64 nx2_big_size;
 #define NX2_OVERLAY_POOL 0xDA9000  // (nvnwatch.c's overlay: its lists of commands, images, and optional graphics queue; game.c takes it)
@@ -71,6 +91,7 @@ u64 nx2_game_bss_room_end(void);          // how far that stretch must grow for 
 void nx2_game_room_grown(u64 end);        // ... and that it was grown to end
 int nx2_merge_plan(const char *wish);     // merge.c: the modules that needn't be whole made into one image, when the game needs the room
 int nx2_merge_map(void);                  // ... and that image mapped by the loader service, after the modules kept whole
+void nx2_merge_unmap(void *ro_service);   // ... and unloaded before MPA reload
 // An image (an NRO's header in its first page) and its bss mapped as code (whole.c): by the loader service on a Switch 2, by the
 // program itself on a Switch 1. Where it is, in *at.
 u32 nx2_ro_map(u8 *nro, u64 nro_size, u8 *bss, u64 bss_size, u64 *at);  // (a Result)
@@ -85,6 +106,7 @@ u32 nx2_game_aoc_read(u32 which, u64 offset, u8 *to, u64 size, u64 *got);
 #define NX2_DIR "sdmc:" NX2_HOME "/"
 #define NX2_F(name) (NX2_DIR name)       // a file of the port's folder
 #endif
+extern int nx2_mpa_enabled;  // 1 only when the opened title has more than one program (0 for all single-program titles and ports)
 
 // One module of the game. Addresses are the module's own (0 = its first byte of code) unless they are pointers. Code and read-only
 // data are at text, as they were; data and bss, which followed them at data_off, are at data.
