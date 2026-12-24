@@ -338,6 +338,7 @@ Where a mod goes on the card, and what to check when one has no effect: [Mods an
 | Mod set | `mods/` (default), or one of the folders in `modsets/`, in the game's folder. |
 | Mod: (name) | Each folder of `modsets/` checked on or off. Several can be on: where two change the same file, the later in the list is the one used. (The game loader takes several since 0.8.0.) |
 | Code mods | (Game loader) Whether the `.nxh` files in the mod set's `Code/` folder are loaded. |
+| Mods can read this game's SD folder | (Game loader) *On*: a code mod that asks for the SD card gets this game's own folder, `/nx2-flow/<title id>/`, as if it were the whole card. Off unless you turn it on: see [Mods and patches](Mods-and-patches.md#code-modules). |
 | Patch: (name) | Each folder of the game's `exefs_patches/`: **A** (or Left / Right) turns it on or off. |
 | kaiHEN patch: (name) | (LayeredFS) Each folder of `/kaihen/exefs_patches/`, which kaiHEN applies to every title it starts. Only those for this game, when its code can be read from its folder. |
 

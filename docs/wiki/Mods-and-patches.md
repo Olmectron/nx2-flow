@@ -81,6 +81,11 @@ A game whose `main` reserves gigabytes of memory puts the mod's module beyond a 
 The game's log (`log.txt`) says what was loaded: `[mods] loaded ExeFS module subsdk9 from ...`, and for a static hooks mod
 `rewrote N cross-module static-hook branch(es)` (and, for a module merged with others, `N static-hook target(s) in merged modules filled in`).
 
+**A code mod with settings or files of its own on the SD card** (`sd:/<the mod's folder>/...`) needs *Mods can read this game's SD
+folder* turned on, in the game's options > **Mods** (`sdcard=on` in `game.cfg`). A game is refused the SD card; with it on, the mod
+is given this game's own folder, `/nx2-flow/<title id>/`, as if it were the whole card. Put there what the mod asks to have at the
+root of the card. It sees nothing else of the card.
+
 ## What isn't used
 
 - **Code mods that change the game's code as it runs** (most exlaunch and Skyline mods): see [Code modules](#code-modules).

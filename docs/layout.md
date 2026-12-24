@@ -175,6 +175,7 @@ Written by the menu, read by the loader. A key that is absent or empty means the
 | `sdsaves` | through LayeredFS: `off` swaps the slot's saves with the title's while the game runs, as before; on, the game reads and writes them straight on the card | on |
 | `hooks` | `off`: the mod set's code (`Code/*.nxh`, below, and the modules of its `exefs/`) is not loaded; its files still are | on |
 | `exefs` | a mod's modules (`exefs/`, game loader): `off`: none is loaded; `on`: every one is, also one of another build of the game or that nothing in `main` goes to. By hand: the menu has no row for it | those that can work with the game |
+| `sdcard` | `on`: with the game loader, a code mod that opens the SD card (`nn::fs::MountSdCardForDebug`, as exlaunch's mods do for their settings) is given the game's own folder, `/nx2-flow/<title id>/`, as if it were the whole card; nothing above it can be named. The menu's row is *Mods can read this game's SD folder* | refused, as the console does to a game |
 | `save` | the slot of saved data to use: the name of a folder under `saves/` | `save/` (the slot "default") |
 | `memory` | MB the game is told of (2048 to 8992). **Advanced** | decided by the loader |
 | `compat_memory` | MB (256 to 4094) kept for the Switch 2's own code for Switch games, its graphics most of all (a Switch game's NSP, game loader). Less leaves more to the game; too little may break its graphics or end it, even long after the start. Up to 3072 it is never more than fits beside the game's memory. Read at the start only | as much as fits, up to 3072 |

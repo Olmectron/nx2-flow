@@ -975,6 +975,8 @@ static int is_ro_fs_cmd(u32 cmd, const u8 *d, const u8 *end) {
     return 0;
 }
 
+int nx2_sdcard;  // game.cfg: sdcard=on
+
 void nx2_save_open(void) {
     svcGetInfo(&host_title_id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
     FsFileSystem *sd = fsdevGetDeviceFileSystem("sdmc");
@@ -1129,6 +1131,15 @@ int nx2_save_before(u8 *m, char (*paths)[0x301], u32 *handle) {
             sizes[3] = 0x80, sizes[11] = 0x80;
             nx2_log("[save] the SDK asks how large the game's cache storage is (command 34): told of 2 GB\n");
             answer(m, 0, sizes, sizeof sizes, 0);
+            return 3;
+        }
+        // OpenSdCardFileSystem (command 18), nn::fs::MountSdCardForDebug: a code mod's way to its settings and files (exlaunch's
+        // mods, as MikuMikuSwitchPlugin). The service refuses it to a game (88b20002). With game.cfg's sdcard=on the game is given
+        // its own folder of the card, /nx2-flow/<title id>/, as the whole card: nothing above it can be named (in_folder).
+        if (kind == 1 && has_cmd && cmd == 18 && nx2_sdcard && host_fs) {
+            const u32 id = lend_fs(host_fs->s.object_id, 1, 0, SAVE_UP);
+            nx2_log("[save] the game asks for the SD card (command 18): given its own folder, sdmc:%s, as the card (sdcard=on)\n", SAVE_UP);
+            answer(m, id ? 0 : 0x2EE202, NULL, 0, id);
             return 3;
         }
         // OpenMultiCommitManager (command 1200): nn::fs::Commit(names, count) opens an IMultiCommitManager on fsp-srv

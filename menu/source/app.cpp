@@ -44,6 +44,7 @@ enum SheetRow { kSheetLog, kSheetModsOn, kSheetMods, kSheetHooks, kSheetSaves, k
 constexpr int kSheetOverlay = 156;  // (the game loader's overlay: on, off, or as the game's kind says)
 constexpr int kSheetCheck = 157;    // (the NUP file checked: the "Check file" screen)
 constexpr int kSheetNoPatches = 158; // (a game with no patch folder: where they go)
+constexpr int kSheetSdCard = 159;    // (a code mod that asks for the SD card given the game's own folder; the game loader)
 constexpr int kSheetName = 160;       // (its name on the shelf: its own, or one the user gave it)
 constexpr int kSheetCoverNow = 161;   // (its cover: what there is)
 constexpr int kSheetCoverCode = 162;  // (GameTDB's code for it, in covers/ids.txt)
@@ -325,7 +326,7 @@ constexpr int kSheetGpu = 152;      // (graphics memory, main.npdm's word 0x10: 
 // switch changing the game's language. The compiler checks it; the rows made in numbers are kSheetModItem and up)
 constexpr int kSheetIds[] = {kSheetLog, kSheetModsOn, kSheetMods, kSheetHooks, kSheetSaves, kSheetStart, kSheetDonor, kSheetSelf, kSheetWhole,
                              kSheetAdvanced, kSheetViewLog, kSheetPlace, kSheetGo, kSheetSdSaves, kSheetStandin, kSheetGpu, kSheetLanguage,
-                             kSheetDlc, kSheetPerfReset, kSheetOverlay, kSheetCheck, kSheetNoPatches, kSheetName, kSheetCoverNow,
+                             kSheetDlc, kSheetPerfReset, kSheetOverlay, kSheetCheck, kSheetNoPatches, kSheetSdCard, kSheetName, kSheetCoverNow,
                              kSheetCoverCode, kSheetCoverGet, kSheetCoverForce};
 constexpr bool SheetIdsApart() {
     for (int a : kSheetIds) {
@@ -5623,6 +5624,11 @@ std::vector<App::Row> App::SheetRows() {
             {"Code mods", !mods_on ? "Off" : (hooks_on ? "On (" : "Off (") + files_said + ")",
              "Loads .nxh code hooks from the Code/ folder of the mods in use. They must be made for this game and this version of it.",
              true});
+        add(kCatMods, kSheetSdCard,
+            {"Mods can read this game's SD folder", Value(game_cfg, "sdcard") == "on" ? "On" : "Off",
+             "A code mod that asks for the SD card gets " + folder + "/ as if it were the whole card, to read and write its settings and "
+             "files. It sees nothing else of the card. Only for mods that say they need it.",
+             true});
     }
     for (std::size_t k = 0; k < patch_folders.size() && k < 100; ++k) {
         add(kCatMods, kSheetPatchItem + static_cast<int>(k), patch_row(patch_folders[k], false));
@@ -5964,6 +5970,14 @@ void App::ChangeSheet(int row, int dir, bool press) {
         WriteGameCfg();
         break;
     }
+    case kSheetSdCard:
+        if (Value(game_cfg, "sdcard") == "on") {
+            game_cfg.erase("sdcard");
+        } else {
+            game_cfg["sdcard"] = "on";
+        }
+        WriteGameCfg();
+        break;
     case kSheetMods: {
         std::vector<std::string> choices{""};
         choices.insert(choices.end(), mod_sets.begin(), mod_sets.end());
