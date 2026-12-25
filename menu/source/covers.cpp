@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -620,18 +621,21 @@ void DownloadThread(std::vector<Request> requests) {
         got ? ++fetched : ++missing;
         background();
     }
-    std::string summary = std::to_string(fetched) + (fetched == 1 ? " cover" : " covers") + " downloaded";
+    // (in sentences, each starting with a capital letter: the menu's language takes a text sentence by sentence, lang/README.md)
+    std::string summary = "Covers downloaded: " + std::to_string(fetched) + ".";
     if (backgrounds != 0) {
-        summary += ", " + std::to_string(backgrounds) + (backgrounds == 1 ? " background" : " backgrounds");
+        summary += " Backgrounds downloaded: " + std::to_string(backgrounds) + ".";
     }
     if (missing != 0) {
-        summary += ", " + std::to_string(missing) + " not on GameTDB";
+        summary += " Not on GameTDB: " + std::to_string(missing) + ".";
     }
     if (unknown != 0) {
-        summary += ", " + std::to_string(unknown) + (unknown == 1 ? " game" : " games") + " not found by name (Game settings, Covers: its GameTDB code)";
+        summary += " Not found by name: " + std::to_string(unknown) + " (Game settings, Covers: its GameTDB code).";
     }
     if (fetched == 0 && backgrounds == 0 && !last_error.empty()) {
-        summary += " (" + last_error + ")";
+        std::string error = last_error;
+        error[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(error[0])));
+        summary += " " + error + ".";
     } else if (covers_asked == 0 && backgrounds == 0 && last_error.empty()) {
         summary = "Every game has its cover and its background";
     }

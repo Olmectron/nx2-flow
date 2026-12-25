@@ -12916,14 +12916,16 @@ void App::DrawRows(Canvas& c, int x, int y, int w, const std::vector<Row>& rows,
             DrawIcon(c, Icon::Check, lx + 9.0f, ry + kRowH / 2.0f, 20.0f, kColAccent);
             lx += 30;
         }
-        const int value_w = font.Measure(row.value, 19);
+        // (a row opened with A says so with the button itself: its letter in a ring, ui_canvas.h's ButtonLetter)
+        const std::string row_value = row.value == "A" ? std::string{"\u24B6"} : row.value;
+        const int value_w = font.Measure(row_value, 19);
         const int side = row.arrows ? 64 : 22;
         // The label has what the value leaves; a value that would leave too little is cut from its front.
         const int label_room = std::max(160, w - (lx - x) - 40 - side - std::min(value_w, w / 2));
         const std::string label = font.Truncate(row.label, 19, label_room);
         font.Draw(c, lx, CenterBaseline(ry, kRowH, 19), label, 19, kColText);
         const int room = w - (lx - x) - font.Measure(label, 19) - 40 - side;
-        const std::string value = font.TruncateFront(row.value, 19, std::max(60, room));
+        const std::string value = font.TruncateFront(row_value, 19, std::max(60, room));
         const int vw = font.Measure(value, 19);
         int vx = x + w - 22 - vw;
         if (row.arrows) {
@@ -12956,12 +12958,21 @@ int App::HelpHeight(const std::string& text, int w) {
 }
 
 // (a warning that starts \x02\x03 is drawn in red: one that may crash the game)
-void App::DrawHelp(Canvas& c, int x, int y, int w, const std::string& text) {
+void App::DrawHelp(Canvas& c, int x, int y, int w, const std::string& text, int max_y) {
     const std::size_t at = text.find('\x02');
     const bool red = at != std::string::npos && at + 1 < text.size() && text[at + 1] == '\x03';
-    for (const std::string& line : WrapLines(font, text.substr(0, at), 16, w)) {
-        font.Draw(c, x, y, line, 16, kColTextDim);
+    const std::vector<std::string> wrapped = WrapLines(font, text.substr(0, at), 16, w);
+    for (std::size_t k = 0; k < wrapped.size(); ++k) {
+        if (y + 21 > max_y && k + 1 < wrapped.size()) {
+            // (no room for the next: this line is the last, cut to show there is more)
+            font.DrawPlain(c, x, y, font.Truncate(wrapped[k] + " …", 16, w), 16, kColTextDim);
+            return;
+        }
+        font.Draw(c, x, y, wrapped[k], 16, kColTextDim);
         y += 21;
+    }
+    if (at != std::string::npos && y + 21 > max_y) {
+        return; // (the warning box under it has no room)
     }
     if (at != std::string::npos) {
         const std::vector<std::string> lines = WrapLines(font, text.substr(at + (red ? 2 : 1)), 16, w - 56);
@@ -13143,7 +13154,8 @@ void App::DrawSheet(Canvas& c) {
     const int shown = std::min(static_cast<int>(list.size()), visible);
     const int help_at = sheet_on_cats || sheet_cursor >= static_cast<int>(rows.size()) ? -1 : sheet_cursor;
     if (help_at >= 0) {
-        DrawHelp(c, rx + 6, top + shown * (kRowH + kRowGap) + 12, rw - 12, rows[help_at].help);
+        // (never over the Start button, nor the facts under the Troubleshooting page: a long help is cut short above them)
+        DrawHelp(c, rx + 6, top + shown * (kRowH + kRowGap) + 12, rw - 12, rows[help_at].help, bottom);
     }
     if (facts_shown) {
         // Where the game's things are on the card.

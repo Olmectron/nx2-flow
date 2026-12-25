@@ -355,7 +355,9 @@ private:
     void DrawRows(SwitchFrontend::Ui::Canvas& c, int x, int y, int w, const std::vector<Row>& rows, int cursor, int visible = 0,
                   int hit_cursor = -2, int hit_offset = 0);
     int HelpHeight(const std::string& text, int w);
-    void DrawHelp(SwitchFrontend::Ui::Canvas& c, int x, int y, int w, const std::string& text);
+    /// A row's help under its list, in lines of `w`. With `max_y`, no line goes past it: the last one that fits ends in "…" (what
+    /// is under it, a button, stays clear however long the help is in the menu's language).
+    void DrawHelp(SwitchFrontend::Ui::Canvas& c, int x, int y, int w, const std::string& text, int max_y = 1 << 30);
     /// `primary`: which of them is the action to use, drawn in the accent colour (-1: none).
     void DrawHints(SwitchFrontend::Ui::Canvas& c, const std::vector<std::pair<const char*, const char*>>& hints, int primary = -1);
     void DrawNotice(SwitchFrontend::Ui::Canvas& c);
