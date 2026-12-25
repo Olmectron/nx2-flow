@@ -22,7 +22,8 @@
 // null) and its text and data are apart.
 //
 // Which modules stay whole is the relinker's rule (choose_whole), each kind met on the console: main and sdk (a C++ exception is
-// thrown in one and unwound by the other, and the unwinder finds a module by where its code begins in the memory map), and any
+// thrown in one and unwound by the other, and the unwinder finds a module by where its code begins in the memory map), the module
+// the C++ runtime is taken from when that is another (provider), and any
 // module with thread-local storage of its own. What is new here against a port: a module merged is less surely right than one kept
 // whole (a compiler's form the rewriting doesn't know reads the wrong place), so nothing is merged unless it has to be.
 #ifdef NX2_LOADER
@@ -66,6 +67,24 @@ static int loads_modules(unsigned k) {
         if ((img[at + 6] | img[at + 7] << 8) == 0 && name + sizeof want <= size && !memcmp(img + name, want, sizeof want - 1)) return 1;
     }
     return 0;
+}
+
+// The module the others take a name from: the first, in their order, that defines it for the others (loader.c's build_table). -1: none.
+static int provider(const char *want) {
+    const u64 len = strlen(want) + 1;
+    for (unsigned k = 0; k < nx2_module_count; k++) {
+        const Nx2Module *m = &nx2_modules[k];
+        const u8 *img = nx2_images[k].image;
+        const u64 size = nx2_images[k].image_size;
+        for (u64 s = 1; s < m->nsyms; s++) {
+            const u64 at = m->dynsym + s * 24;
+            if (at + 24 > size) break;
+            const u64 name = m->dynstr + rd32(img + at);
+            if (!(img[at + 6] | img[at + 7] << 8) || !(img[at + 4] >> 4) || (img[at + 5] & 3) == 1 || (img[at + 5] & 3) == 2) continue;
+            if (name + len <= size && !memcmp(img + name, want, len)) return (int)k;
+        }
+    }
+    return -1;
 }
 
 // Whether a module has thread-local storage that is found at run time (a relocation of the TLS kinds).
@@ -176,10 +195,16 @@ int nx2_merge_plan(const char *wish) {
     int loads = 0, must[MERGE_MAX] = {0};
     unsigned kept = 0, free_ones = 0;
     if (n > MERGE_MAX) return -1;
+    // (The SDK can be in a game twice, as "sdk" and as a subsdk: the C++ runtime the game uses is the first one's. Merged, the
+    // unwinder found no tables for its own code, stopped at its first step and ended the game with the first exception it threw,
+    // though the game catches it: a game, 2026-12-24.)
+    const int throws = provider("__cxa_throw"), unwinds = provider("_Unwind_RaiseException");
     for (unsigned k = 0; k < n; k++) {
         const char *name = nx2_modules[k].name;
         loads |= loads_modules(k);
-        must[k] = !strcmp(name, "main") || !strcmp(name, "sdk") || has_own_tls(k);
+        must[k] = !strcmp(name, "main") || !strcmp(name, "sdk") || has_own_tls(k) || (int)k == throws || (int)k == unwinds;
+        if (((int)k == throws || (int)k == unwinds) && strcmp(name, "main") && strcmp(name, "sdk"))
+            nx2_log("[game] %s has the C++ runtime the game uses for its exceptions: kept whole\n", name);
         // (a module whose data doesn't begin at a page can't keep the low bits of its addresses: left whole)
         must[k] |= (nx2_modules[k].data_off & (PAGE - 1)) != 0;
         kept += must[k], free_ones += !must[k];

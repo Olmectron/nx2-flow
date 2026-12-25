@@ -30,8 +30,9 @@ card and how the two programs talk.
 
 ## Limits
 
-- **Seven images besides the program's own** is what the loader service maps. The main module, the SDK's and any module with
-  thread-local storage of its own have to be whole, an image each; the others share one. A game with more than six that have
+- **Seven images besides the program's own** is what the loader service maps. The main module, the SDK's, the one the game's C++
+  exceptions come from when that is another, and any module with thread-local storage of its own have to be whole, an image each;
+  the others share one. A game with more than six that have
   to be whole, or one that has more modules of its own loaded at a time than the places left, needs a port made for it with
   nx2-relink. A module that was merged is less surely right than one kept whole: `modules=whole` in `game.cfg` merges none.
 - **The host game matters**, as for a port: the memory for graphics, the system resource and the services a program may use are
