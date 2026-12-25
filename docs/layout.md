@@ -13,6 +13,8 @@ On a Switch 1 the menu is called nxflow, and both programs go in `/switch/nxflow
 
 ```
 /nx2-flow/menu.cfg                 the menu's settings, lines of key=value
+/nx2-flow/lang/<code>.txt          lines for the menu's language, laid over its own (menu/lang/README.md); with the
+                                   folder there, the menu writes missing-<code>.txt in it: what it drew in English
 /nx2-flow/games/                   the games (the default; menu.cfg's "games" names another folder): NUP files, NSP files,
                                    and game folders (below)
 /nx2-flow/.layered                 while a game is in a title's place through LayeredFS: what was moved, to put it back
@@ -148,6 +150,7 @@ its slot and the title's own put back.
 | `start_switch` | `layered`: Switch games start through LayeredFS; anything else: with the game loader (a 32-bit one always through LayeredFS) |
 | `language` | the language games are told the console has, with the game loader (as a game's own `language`, below); not there: the answer of the game it is started over |
 | `whole` | `off`: a game started through LayeredFS has its `romfs.bin` laid over the title's files one by one, unless its game.cfg says otherwise (below); anything else: served as its whole RomFS |
+| `menu_language` | the menu's own language: `auto` (the console's, when the menu has it; absent means this too), `en`, or a language the menu has (`es`). Settings, Look, Menu language |
 | `style` | how the games stand on the shelf, by name (`Showroom` when absent) |
 | `covers` | `hidden`: every game shows its own icon; anything else: covers are shown |
 | `cases` | `off`: covers are flat pictures; anything else: they stand as cases |

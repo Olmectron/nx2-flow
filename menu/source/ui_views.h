@@ -430,8 +430,8 @@ inline void DrawIcon(Canvas& c, Icon icon, float cx, float cy, float size, u32 c
     }
 }
 
-/// Word-wraps `text` to `max_w` pixels.
-inline std::vector<std::string> WrapLines(Font& font, std::string_view text, int size, int max_w) {
+/// Word-wraps `text` to `max_w` pixels, as it is (a game's title, a log's line).
+inline std::vector<std::string> WrapLinesRaw(Font& font, std::string_view text, int size, int max_w) {
     std::vector<std::string> lines;
     std::string line;
     std::size_t i = 0;
@@ -439,7 +439,7 @@ inline std::vector<std::string> WrapLines(Font& font, std::string_view text, int
         const std::size_t end = std::min(text.find(' ', i), text.size());
         const std::string word{text.substr(i, end - i)};
         const std::string candidate = line.empty() ? word : line + ' ' + word;
-        if (!line.empty() && font.Measure(candidate, size) > max_w) {
+        if (!line.empty() && font.MeasureRaw(candidate, size) > max_w) {
             lines.push_back(line);
             line = word;
         } else {
@@ -449,6 +449,15 @@ inline std::vector<std::string> WrapLines(Font& font, std::string_view text, int
     }
     if (!line.empty()) {
         lines.push_back(line);
+    }
+    return lines;
+}
+
+/// Word-wraps `text` to `max_w` pixels, in the menu's language (i18n.h): the whole text is put in it before it is cut in lines.
+inline std::vector<std::string> WrapLines(Font& font, std::string_view text, int size, int max_w) {
+    std::vector<std::string> lines = WrapLinesRaw(font, I18n::Tr(text), size, max_w);
+    for (const std::string& line : lines) {
+        I18n::Known(line);  // (each line is drawn with Draw: already the language's)
     }
     return lines;
 }
@@ -1031,12 +1040,12 @@ inline void DrawTextBack(Canvas& c, Font& font, const ShelfItem& item, int x, in
     }
     const int pad = w / 12;
     int ty = y + pad + 22;
-    for (const std::string& line : WrapLines(font, item.title, 22, w - 2 * pad)) {
-        font.Draw(c, x + pad, ty, line, 22, kColText);
+    for (const std::string& line : WrapLinesRaw(font, item.title, 22, w - 2 * pad)) {
+        font.DrawRaw(c, x + pad, ty, line, 22, kColText);
         ty += 28;
     }
     if (!item.publisher.empty()) {
-        font.Draw(c, x + pad, ty, font.Truncate(item.publisher, 16, w - 2 * pad), 16, kColAccent);
+        font.DrawRaw(c, x + pad, ty, font.TruncateRaw(item.publisher, 16, w - 2 * pad), 16, kColAccent);
         ty += 26;
     }
     ty += 8;

@@ -28,6 +28,7 @@
 #include "font_baked.h"
 #endif
 #include "font_pixel.h"
+#include "i18n.h"
 
 namespace SwitchFrontend::Ui {
 
@@ -340,24 +341,41 @@ public:
     bool bold = false;
     u32 shadow = 0;
 
+    // The text in the menu's language (i18n.h), as the menu draws it; the ...Raw ones take it as it is (a game's title, a path, a log).
     int Draw(Canvas& canvas, int x, int baseline, std::string_view text, int size, u32 color) {
+        return DrawRaw(canvas, x, baseline, I18n::Tr(text), size, color);
+    }
+    int DrawPlain(Canvas& canvas, int x, int baseline, std::string_view text, int size, u32 color) {
+        return DrawPlainRaw(canvas, x, baseline, I18n::Tr(text), size, color);
+    }
+    int Measure(std::string_view text, int size) {
+        return MeasureRaw(I18n::Tr(text), size);
+    }
+    std::string Truncate(std::string_view text, int size, int maxw) {
+        return TruncateRaw(I18n::Tr(text), size, maxw);
+    }
+    std::string TruncateFront(std::string_view text, int size, int maxw) {
+        return TruncateFrontRaw(I18n::Tr(text), size, maxw);
+    }
+
+    int DrawRaw(Canvas& canvas, int x, int baseline, std::string_view text, int size, u32 color) {
         if (shadow != 0 && (color >> 24) != 0) {
             const u32 a = ((shadow >> 24) & 0xFF) * ((color >> 24) & 0xFF) / 255;
             const u32 sc = (shadow & 0x00FFFFFFu) | (a << 24);
             const int d = size >= 22 ? 2 : 1;
-            DrawPlain(canvas, x + d, baseline + d, text, size, sc);
+            DrawPlainRaw(canvas, x + d, baseline + d, text, size, sc);
             if (bold) {
-                DrawPlain(canvas, x + d + 1, baseline + d, text, size, sc);
+                DrawPlainRaw(canvas, x + d + 1, baseline + d, text, size, sc);
             }
         }
-        const int w = DrawPlain(canvas, x, baseline, text, size, color);
+        const int w = DrawPlainRaw(canvas, x, baseline, text, size, color);
         if (bold) {
-            DrawPlain(canvas, x + 1, baseline, text, size, color);
+            DrawPlainRaw(canvas, x + 1, baseline, text, size, color);
         }
         return w;
     }
 
-    int DrawPlain(Canvas& canvas, int x, int baseline, std::string_view text, int size, u32 color) {
+    int DrawPlainRaw(Canvas& canvas, int x, int baseline, std::string_view text, int size, u32 color) {
         int pen = x;
         std::size_t i = 0;
         while (i < text.size()) {
@@ -378,7 +396,7 @@ public:
         return pen - x;
     }
 
-    int Measure(std::string_view text, int size) {
+    int MeasureRaw(std::string_view text, int size) {
         int w = 0;
         std::size_t i = 0;
         while (i < text.size()) {
@@ -390,11 +408,11 @@ public:
         return w;
     }
 
-    std::string Truncate(std::string_view text, int size, int maxw) {
-        if (Measure(text, size) <= maxw) {
+    std::string TruncateRaw(std::string_view text, int size, int maxw) {
+        if (MeasureRaw(text, size) <= maxw) {
             return std::string{text};
         }
-        const int ell = Measure("…", size);
+        const int ell = MeasureRaw("…", size);
         std::string out;
         int w = 0;
         std::size_t i = 0;
@@ -413,16 +431,16 @@ public:
         return out;
     }
 
-    std::string TruncateFront(std::string_view text, int size, int maxw) {
-        if (Measure(text, size) <= maxw) {
+    std::string TruncateFrontRaw(std::string_view text, int size, int maxw) {
+        if (MeasureRaw(text, size) <= maxw) {
             return std::string{text};
         }
-        const int ell = Measure("…", size);
+        const int ell = MeasureRaw("…", size);
         std::size_t i = 0;
         while (i < text.size()) {
             DecodeUtf8(text, i);
             const std::string_view tail = text.substr(i);
-            if (ell + Measure(tail, size) <= maxw) {
+            if (ell + MeasureRaw(tail, size) <= maxw) {
                 return "…" + std::string{tail};
             }
         }
@@ -504,8 +522,9 @@ private:
 #else  // !UI_FONT_FREETYPE
 // The same font, from glyph pictures made beforehand (tools/bake_font.py, font_baked.h): no library is needed for it, on the
 // console or on a PC. Each glyph was rendered at one size and is scaled here to the size asked for, by the area each new pixel
-// covers of the old ones. The face has the Latin letters without accents: an accented letter is drawn as its plain one, and what
-// has no plain one (another script) as nothing. Built with UI_FONT_FREETYPE, the class above is used instead, with any face.
+// covers of the old ones. The face has the Latin letters without accents; tools/bake_font.py makes the accented ones of Western
+// Europe's languages (and ¿ ¡) of its own letters and marks. A letter it still hasn't is drawn as its plain one, and what has no
+// plain one (another script) as nothing. Built with UI_FONT_FREETYPE, the class above is used instead, with any face.
 class Font {
 public:
     bool InitLibrary() {
@@ -548,24 +567,41 @@ public:
     bool bold = false;
     u32 shadow = 0;
 
+    // The text in the menu's language (i18n.h), as the menu draws it; the ...Raw ones take it as it is (a game's title, a path, a log).
     int Draw(Canvas& canvas, int x, int baseline, std::string_view text, int size, u32 color) {
+        return DrawRaw(canvas, x, baseline, I18n::Tr(text), size, color);
+    }
+    int DrawPlain(Canvas& canvas, int x, int baseline, std::string_view text, int size, u32 color) {
+        return DrawPlainRaw(canvas, x, baseline, I18n::Tr(text), size, color);
+    }
+    int Measure(std::string_view text, int size) {
+        return MeasureRaw(I18n::Tr(text), size);
+    }
+    std::string Truncate(std::string_view text, int size, int maxw) {
+        return TruncateRaw(I18n::Tr(text), size, maxw);
+    }
+    std::string TruncateFront(std::string_view text, int size, int maxw) {
+        return TruncateFrontRaw(I18n::Tr(text), size, maxw);
+    }
+
+    int DrawRaw(Canvas& canvas, int x, int baseline, std::string_view text, int size, u32 color) {
         if (shadow != 0 && (color >> 24) != 0) {
             const u32 a = ((shadow >> 24) & 0xFF) * ((color >> 24) & 0xFF) / 255;
             const u32 sc = (shadow & 0x00FFFFFFu) | (a << 24);
             const int d = size >= 22 ? 2 : 1;
-            DrawPlain(canvas, x + d, baseline + d, text, size, sc);
+            DrawPlainRaw(canvas, x + d, baseline + d, text, size, sc);
             if (bold) {
-                DrawPlain(canvas, x + d + 1, baseline + d, text, size, sc);
+                DrawPlainRaw(canvas, x + d + 1, baseline + d, text, size, sc);
             }
         }
-        const int w = DrawPlain(canvas, x, baseline, text, size, color);
+        const int w = DrawPlainRaw(canvas, x, baseline, text, size, color);
         if (bold && pixel == 0) {
-            DrawPlain(canvas, x + 1, baseline, text, size, color);
+            DrawPlainRaw(canvas, x + 1, baseline, text, size, color);
         }
         return w;
     }
 
-    int DrawPlain(Canvas& canvas, int x, int baseline, std::string_view text, int size, u32 color) {
+    int DrawPlainRaw(Canvas& canvas, int x, int baseline, std::string_view text, int size, u32 color) {
         int pen = x;
         std::size_t i = 0;
         if (Pixelled(size)) {
@@ -602,7 +638,7 @@ public:
         return pen - x;
     }
 
-    int Measure(std::string_view text, int size) {
+    int MeasureRaw(std::string_view text, int size) {
         int w = 0;
         std::size_t i = 0;
         while (i < text.size()) {
@@ -624,11 +660,11 @@ public:
         return g ? g->advance : 0;
     }
 
-    std::string Truncate(std::string_view text, int size, int maxw) {
-        if (Measure(text, size) <= maxw) {
+    std::string TruncateRaw(std::string_view text, int size, int maxw) {
+        if (MeasureRaw(text, size) <= maxw) {
             return std::string{text};
         }
-        const int ell = Measure("…", size);
+        const int ell = MeasureRaw("…", size);
         std::string out;
         int w = 0;
         std::size_t i = 0;
@@ -646,16 +682,16 @@ public:
         return out;
     }
 
-    std::string TruncateFront(std::string_view text, int size, int maxw) {
-        if (Measure(text, size) <= maxw) {
+    std::string TruncateFrontRaw(std::string_view text, int size, int maxw) {
+        if (MeasureRaw(text, size) <= maxw) {
             return std::string{text};
         }
-        const int ell = Measure("…", size);
+        const int ell = MeasureRaw("…", size);
         std::size_t i = 0;
         while (i < text.size()) {
             DecodeUtf8(text, i);
             const std::string_view tail = text.substr(i);
-            if (ell + Measure(tail, size) <= maxw) {
+            if (ell + MeasureRaw(tail, size) <= maxw) {
                 return "…" + std::string{tail};
             }
         }

@@ -738,6 +738,8 @@ private:
     bool start_layered{};      // (Switch 2 games)
     bool start1_layered{};     // (Switch games: menu.cfg's "start_switch")
     std::string game_language; // (menu.cfg's "language", a console language code; empty: the host game's own answer)
+    std::string menu_language{"auto"}; // (menu.cfg's "menu_language": "auto", the console's own, or a language's code; i18n.h)
+    void ApplyMenuLanguage();          // (that language's lines, and the card's lang/<code>.txt over them)
     bool compat_running{};     // (the Switch modules being taken out: compat_extract.h)
     // menu.cfg's "whole": a game started through LayeredFS gets romfs.whole (its romfs.bin served as the whole RomFS, by a kaiHEN
     // fork) unless its game.cfg says otherwise. On unless it says "off" (nx2-layered's default too).

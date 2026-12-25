@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "app.h"
+#include "i18n.h"
 #include "standin.h"
 #include "banner.h"
 #include "sound.h"
@@ -414,7 +415,7 @@ static std::vector<std::string> mods_checked(const std::string& said) {
 
 enum AdvancedRow { kAdvancedMemory, kAdvancedRoom, kAdvancedLearn };
 enum SourceRow { kSrcUsb, kSrcNet, kSrcFrom, kSrcUsbSpeed, kSrcPcSpeed, kSrcPcHost, kSrcDone };
-enum SettingRow { kSetFolder, kSetSource, kSetSources, kSetStart, kSetStart1, kSetLanguage, kSetWhole, kSetShelf, kSetCovers, kSetCases, kSetTheme, kSetDownload, kSetTransfer, kSetCap, kSetRescan, kSetDups, kSetFiles,
+enum SettingRow { kSetFolder, kSetSource, kSetSources, kSetStart, kSetStart1, kSetLanguage, kSetMenuLanguage, kSetWhole, kSetShelf, kSetCovers, kSetCases, kSetTheme, kSetDownload, kSetTransfer, kSetCap, kSetRescan, kSetDups, kSetFiles,
                   kSetRenderer, kSetFps, kSetEndless, kSetViews, kSetDump, kSetSounds, kSetMusic, kSetLabels, kSetProgress,
                   kSetOverlayKeys, kSetReturn, kSetLookEdit, kSetCoverForce, kSetCoverMatch, kSetCoverRegion, kSetCoverKind, kSetCoverQuality, kSetCoverBackgrounds, kSetSgdbKey,
                   kSetRowCount };
@@ -432,6 +433,7 @@ constexpr int kSetCatOf[kSetRowCount] = {
     kSetCatStart,    // kSetStart
     kSetCatStart,    // kSetStart1
     kSetCatStart,    // kSetLanguage
+    kSetCatLook,     // kSetMenuLanguage
     kSetCatStart,    // kSetWhole
     kSetCatLook,     // kSetShelf
     kSetCatCovers,   // kSetCovers
@@ -486,10 +488,14 @@ static std::string ComboName(std::uint32_t buttons) {
     std::string out;
     for (const ComboButton& b : kComboButtons) {
         if (buttons & b.bit) {
-            out += (out.empty() ? "" : " + ") + std::string{b.name};
+            out += (out.empty() ? "" : " + ") + std::string{I18n::Tr(b.name)}; // (each button in the menu's language)
         }
     }
-    return out.empty() ? std::string{"No buttons"} : out;
+    if (out.empty()) {
+        return "No buttons";
+    }
+    I18n::Known(out); // (the menu's language's already: drawn as it is)
+    return out;
 }
 
 static std::string ComboWait(int wait) {
@@ -632,7 +638,7 @@ std::vector<std::string> WrapLogLines(Font& font, const std::vector<std::string>
             out.emplace_back();
             continue;
         }
-        if (font.Measure(raw, size) <= max_w) {
+        if (font.MeasureRaw(raw, size) <= max_w) {
             out.push_back(raw);
             continue;
         }
@@ -645,7 +651,7 @@ std::vector<std::string> WrapLogLines(Font& font, const std::vector<std::string>
                 while (next < raw.size() && (static_cast<unsigned char>(raw[next]) & 0xC0) == 0x80) {
                     ++next;
                 }
-                if (font.Measure(std::string_view(raw).substr(pos, next - pos), size) > max_w) {
+                if (font.MeasureRaw(std::string_view(raw).substr(pos, next - pos), size) > max_w) {
                     break;
                 }
                 if (raw[end] == ' ') {
@@ -697,7 +703,24 @@ void App::PreStart() {
     });
     font.InitLibrary();
     LoadSettings();
+    ApplyMenuLanguage();
     ApplyTheme(light);
+}
+
+// The menu in menu_language (i18n.h): the program's own lines, and the card's /nx2-flow/lang/<code>.txt over them.
+void App::ApplyMenuLanguage() {
+    const std::string code = I18n::Resolve(menu_language);
+    std::string extra;
+    if (code != "en") {
+        if (std::FILE* f = std::fopen(OnCard("/nx2-flow/lang/" + code + ".txt").c_str(), "rb")) {
+            char block[4096];
+            for (std::size_t n; (n = std::fread(block, 1, sizeof block, f)) > 0;) {
+                extra.append(block, n);
+            }
+            std::fclose(f);
+        }
+    }
+    I18n::Apply(code, extra);
 }
 
 void App::Start() {
@@ -788,6 +811,7 @@ void App::LoadSettings() {
     start_layered = start1_layered = false;
 #endif
     game_language = Value(cfg, "language");
+    menu_language = Value(cfg, "menu_language").empty() ? std::string{"auto"} : Value(cfg, "menu_language");
     {
         Covers::Options co;
         co.region = Value(cfg, "cover_region").empty() ? std::string{"auto"} : Value(cfg, "cover_region");
@@ -848,6 +872,11 @@ void App::SaveSettings() {
     cfg["games"] = games_folder;
     cfg["start_switch2"] = start_layered ? "layered" : "loader";
     cfg["start_switch"] = start1_layered ? "layered" : "loader";
+    if (menu_language.empty() || menu_language == "auto") {
+        cfg.erase("menu_language");
+    } else {
+        cfg["menu_language"] = menu_language;
+    }
     if (game_language.empty() || game_language == "system") {
         cfg.erase("language");
     } else {
@@ -914,6 +943,16 @@ void App::Finish() {
     StopViewScan();
     if (settings_changed) {
         SaveSettings();
+    }
+    // (in another language: the texts drawn that it has no line for, for whoever translates it, in /nx2-flow/lang/missing-<code>.txt;
+    // only on a card that has that folder already, made by whoever translates: nobody else's card is written to for it)
+    struct stat lang_dir {};
+    if (const std::string missing = I18n::MissingText();
+        !missing.empty() && stat(OnCard("/nx2-flow/lang").c_str(), &lang_dir) == 0 && S_ISDIR(lang_dir.st_mode)) {
+        if (std::FILE* f = std::fopen(OnCard("/nx2-flow/lang/missing-" + I18n::Resolve(menu_language) + ".txt").c_str(), "wb")) {
+            std::fwrite(missing.data(), 1, missing.size(), f);
+            std::fclose(f);
+        }
     }
 }
 
@@ -4759,6 +4798,13 @@ Request App::UpdateAsk(const Input& in) {
                 Notice("Nothing left to delete", true);
                 return {};
             }
+            // (each thing's note, in the menu's language: the list is made by lfs_run.c, a line of pieces no pattern takes)
+            for (const char* note : {"a copy of the mods", "the game's folder has its own", "THE ONLY COPY: it will be lost"}) {
+                const std::string own{I18n::Tr(note)};
+                for (std::size_t at = list.find(note); at != std::string::npos; at = list.find(note, at + own.size())) {
+                    list.replace(at, std::strlen(note), own);
+                }
+            }
             PutQuestion(Ask::StuckSure, "Delete leftover game files?",
                         "This deletes from " + where + ": " + list + ". Nothing in the game's own folder is touched, and saves are put back as usual. " +
                             (only ? "What is marked THE ONLY COPY is not in the game's folder: copy it to a computer first if you want to keep it. "
@@ -7079,6 +7125,10 @@ std::vector<App::Row> App::SettingsRows() {
                     "The language games are told the console has, with the game loader, unless a game's own options say another. System: what "
                     "the game nx2-flow is open over answers. The game must have the language.",
                     true});
+    rows.push_back({"Menu language", I18n::ChoiceName(menu_language),
+                    "The language of this menu. Automatic: the console's, when the menu has it. A language is a file of lines: "
+                    "/nx2-flow/lang/<code>.txt on the card adds to or changes the menu's own.",
+                    true});
     rows.push_back({"Whole RomFS", whole_romfs ? "On" : "Off", kWholeHelp, true});
     rows.push_back({"Style", styles.empty() ? std::string{"-"} : CurStyle().name,
                     "Library layout and theme. Press A to manage styles or export one to /nx2-flow/styles/.", true});
@@ -7304,6 +7354,15 @@ void App::ChangeSetting(int row, int dir, bool press) {
         const int now = game_language.empty() ? 1 : std::max(1, GameLanguageAt(game_language));
         const int to = 1 + ((now - 1) + (dir < 0 ? n - 1 : 1)) % n;
         game_language = to == 1 ? std::string{} : std::string{kGameLanguages[to].code};
+        break;
+    }
+    case kSetMenuLanguage: {
+        const std::vector<std::string> choices = I18n::Choices();
+        const auto it = std::find(choices.begin(), choices.end(), menu_language);
+        const int n = static_cast<int>(choices.size());
+        const int now = it == choices.end() ? 0 : static_cast<int>(it - choices.begin());
+        menu_language = choices[static_cast<std::size_t>((now + (dir < 0 ? n - 1 : 1)) % n)];
+        ApplyMenuLanguage();
         break;
     }
     case kSetWhole:
@@ -8450,7 +8509,7 @@ void App::DrawShelfScreen(Canvas& c) {
             const int title_size = look ? look->title_size : 28, sub_size = look ? look->subtitle_size : 17;
             const int title_y = look ? (look->title_y < 0 ? H + look->title_y : look->title_y) : H - 126;
             const int sub_y = look ? (look->subtitle_y < 0 ? H + look->subtitle_y : look->subtitle_y) : H - 100;
-            const std::string title = font.Truncate(game.title, title_size, text_w);
+            const std::string title = font.TruncateRaw(game.title, title_size, text_w);
             if (carry >= 0) {
                 const std::string moving = font.Truncate("Moving " + games[slots[carry]].title + ": press A to place, B to cancel", 19, W - 160);
                 font.Draw(c, (W - font.Measure(moving, 19)) / 2, title_y, moving, 19, kColAccent);
@@ -8463,17 +8522,17 @@ void App::DrawShelfScreen(Canvas& c) {
                 const int tx = look && look->title_x >= 0 ? look->title_x : W / 2;
                 std::vector<std::string> lines{title};
                 if (look && look->title_width > 0 && look->title_lines > 1) {
-                    lines = WrapLines(font, game.title, title_size, look->title_width);
+                    lines = WrapLinesRaw(font, game.title, title_size, look->title_width);
                     if (static_cast<int>(lines.size()) > look->title_lines) {
                         lines.resize(static_cast<std::size_t>(look->title_lines));
-                        lines.back() = font.Truncate(lines.back() + "...", title_size, look->title_width);
+                        lines.back() = font.TruncateRaw(lines.back() + "...", title_size, look->title_width);
                     }
                 }
                 int ly = title_y;
                 for (const std::string& l : lines) {
-                    const int lw = font.Measure(l, title_size);
+                    const int lw = font.MeasureRaw(l, title_size);
                     const int lx = talign == "left" ? tx : talign == "right" ? tx - lw : tx - lw / 2;
-                    font.Draw(c, lx, ly, l, title_size, tcolor);
+                    font.DrawRaw(c, lx, ly, l, title_size, tcolor);
                     ly += title_size * 6 / 5;
                 }
             }
@@ -9156,11 +9215,11 @@ void App::DrawLaunch(Canvas& c) {
         } else if (picture) {
             // (on a band at the frame's foot, so that the picture shows above it)
             ShadeV(c, fx + 5, fy + fh - 130, fw - 10, 125, MakeColor(0, 0, 0, 0), MakeColor(0, 0, 0, 0xB0));
-            font.Draw(c, fx + 60, fy + fh - 56, font.Truncate(game->title, 30, fw - 120), 30, 0xFFFFFFFFu);
+            font.DrawRaw(c, fx + 60, fy + fh - 56, font.TruncateRaw(game->title, 30, fw - 120), 30, 0xFFFFFFFFu);
             font.Draw(c, fx + 60, fy + fh - 24, font.Truncate(facts, 18, fw - 120), 18, MakeColor(0xE0, 0xE4, 0xEA));
         } else {
-            const std::string title = font.Truncate(game->title, 34, fw - 120);
-            font.Draw(c, (W - font.Measure(title, 34)) / 2, fy + static_cast<int>(fh * 0.36f) + 190, title, 34, L.text);
+            const std::string title = font.TruncateRaw(game->title, 34, fw - 120);
+            font.DrawRaw(c, (W - font.MeasureRaw(title, 34)) / 2, fy + static_cast<int>(fh * 0.36f) + 190, title, 34, L.text);
             font.Draw(c, (W - font.Measure(facts, 19)) / 2, fy + static_cast<int>(fh * 0.36f) + 226, facts, 19, L.text_dim);
         }
     }
@@ -9235,9 +9294,9 @@ void App::DrawIntro(Canvas& c, Game& game, const Image* picture, const Image* fa
         }
         const float slide = (1.0f - Ease(p / 0.35f)) * 80.0f;
         face_at(230.0f - slide, H / 2.0f, 210.0f, Ease(p / 0.3f));
-        font.Draw(c, static_cast<int>(370 - slide), H / 2 - 4, font.Truncate(game.title, 34, W - 420), 34,
+        font.DrawRaw(c, static_cast<int>(370 - slide), H / 2 - 4, font.TruncateRaw(game.title, 34, W - 420), 34,
                   WithAlpha(0xFFFFFFFFu, static_cast<u8>(255 * Ease(p / 0.3f))));
-        font.Draw(c, static_cast<int>(370 - slide), H / 2 + 34, game.publisher, 19,
+        font.DrawRaw(c, static_cast<int>(370 - slide), H / 2 + 34, game.publisher, 19,
                   WithAlpha(MakeColor(0xC8, 0xD4, 0xEC), static_cast<u8>(255 * Ease(p / 0.3f))));
     } else if (kind == "hero") {
         // (its picture full, its icon and name at the foot, and a ring turning: starting)
@@ -9248,7 +9307,7 @@ void App::DrawIntro(Canvas& c, Game& game, const Image* picture, const Image* fa
         }
         ShadeV(c, 0, H - 260, W, 260, MakeColor(0, 0, 0, 0), MakeColor(0, 0, 0, 0xE0));
         face_at(150.0f, H - 130.0f, 150.0f, Ease(p / 0.25f));
-        font.Draw(c, 250, H - 140, font.Truncate(game.title, 34, W - 520), 34, 0xFFFFFFFFu);
+        font.DrawRaw(c, 250, H - 140, font.TruncateRaw(game.title, 34, W - 520), 34, 0xFFFFFFFFu);
         font.Draw(c, 250, H - 104, "Starting...", 20, MakeColor(0xC8, 0xCC, 0xD4));
         for (int k = 0; k < 10; ++k) {
             const float a = time * 6.0f + k * 0.628f;
@@ -9536,14 +9595,14 @@ void App::DrawZoom(Canvas& c) {
         DrawLaunchBanner(c, bx, 112, bx + bw, 112 + bh, t);
         ty = 112 + bh + 44;
     }
-    std::vector<std::string> lines = WrapLines(font, game->title, 32, pw);
+    std::vector<std::string> lines = WrapLinesRaw(font, game->title, 32, pw);
     const std::size_t most_lines = banner ? 2 : 3;
     if (lines.size() > most_lines) {
         lines.resize(most_lines);
-        lines.back() = font.Truncate(lines.back() + "...", 32, pw);
+        lines.back() = font.TruncateRaw(lines.back() + "...", 32, pw);
     }
     for (const std::string& line : lines) {
-        font.Draw(c, px, ty, line, 32, kColText);
+        font.DrawRaw(c, px, ty, line, 32, kColText);
         ty += 40;
     }
     std::string under = game->publisher;
@@ -10834,7 +10893,7 @@ void App::DrawPlace(Canvas& c) {
     const int W = c.Width();
     const int w = 760, x = (W - w) / 2, y = 60, h = 540;
     c.FillRoundRect(x, y, w, h, 16, kColBg);
-    font.Draw(c, x + 28, y + 46, font.Truncate(g->title, 26, w - 56), 26, kColText);
+    font.DrawRaw(c, x + 28, y + 46, font.TruncateRaw(g->title, 26, w - 56), 26, kColText);
     font.Draw(c, x + 28, y + 70, "Views and folders", 16, kColTextDim);
     std::vector<Row> rows;
     for (const ViewDef& v : views) {
@@ -11276,7 +11335,11 @@ std::string App::StyleWords(const std::string& text) const {
             const char* f = key == "weekday" ? "%a" : key == "day" ? "%d" : key == "month" ? "%m" : key == "monthname" ? "%b"
                             : key == "year" ? "%Y" : key == "time12" ? "%I:%M" : key == "ampm" ? "%p" : "%d/%m";
             std::strftime(buf, sizeof buf, f, tm);
-            out += key == "time12" && buf[0] == '0' ? buf + 1 : buf;
+            if (key == "weekday" || key == "monthname" || key == "ampm") {
+                out += I18n::Tr(buf); // (the C library's names are English: "Fri", "Dec", "AM", in the menu's language)
+            } else {
+                out += key == "time12" && buf[0] == '0' ? buf + 1 : buf;
+            }
         } else if (key == "battery") {
             const int pct = Platform::Battery();
             out += pct >= 0 ? std::to_string(pct) + "%" : std::string{};
@@ -12113,7 +12176,7 @@ void App::DrawNro(Canvas& c) {
     const int w = 780, x = (W - w) / 2, y = 60, h = 560;
     c.FillRoundRect(x, y, w, h, 16, kColBg);
     const bool folder = g->path.rfind("dir:", 0) == 0;
-    font.Draw(c, x + 28, y + 46, font.Truncate(g->title, 26, w - 56), 26, kColText);
+    font.DrawRaw(c, x + 28, y + 46, font.TruncateRaw(g->title, 26, w - 56), 26, kColText);
     std::string facts = folder ? "Folder - " + g->note : g->publisher;
     if (!folder && !g->version.empty()) {
         facts += (facts.empty() ? "" : " - ") + std::string{"v"} + g->version;
@@ -12122,7 +12185,7 @@ void App::DrawNro(Canvas& c) {
         facts += (facts.empty() ? "" : " - ") + HumanSize(g->size);
     }
     font.Draw(c, x + 28, y + 72, font.Truncate(facts, 17, w - 56), 17, kColTextDim);
-    font.Draw(c, x + 28, y + 96, font.Truncate(GameFact(*g, "path"), 15, w - 56), 15, kColTextDim);
+    font.DrawRaw(c, x + 28, y + 96, font.TruncateRaw(GameFact(*g, "path"), 15, w - 56), 15, kColTextDim);
     c.FillRect(x + 28, y + 110, w - 56, 1, kColLine);
     if (nro_page == 1) {
         font.Draw(c, x + 28, y + 140, "Move to", 18, kColText);
@@ -12857,18 +12920,18 @@ const Image* App::MadeCover(Game& game) {
         const std::string initial = game.title.substr(0, game.title.empty() ? 0 : 1);
         font.Draw(canvas, (W - font.Measure(initial, 120)) / 2, top + side / 2 + 42, initial, 120, MakeColor(255, 255, 255));
     }
-    std::vector<std::string> lines = WrapLines(font, game.title, 27, W - 40);
+    std::vector<std::string> lines = WrapLinesRaw(font, game.title, 27, W - 40);
     if (lines.size() > static_cast<std::size_t>(most_lines)) {
         lines.resize(static_cast<std::size_t>(most_lines));
-        lines.back() = font.Truncate(lines.back() + " ...", 27, W - 40);
+        lines.back() = font.TruncateRaw(lines.back() + " ...", 27, W - 40);
     }
     int y = top + side + (H >= 520 ? 54 : 40);
     for (const std::string& line : lines) {
-        font.Draw(canvas, (W - font.Measure(line, 27)) / 2, y, line, 27, MakeColor(255, 255, 255));
+        font.DrawRaw(canvas, (W - font.MeasureRaw(line, 27)) / 2, y, line, 27, MakeColor(255, 255, 255));
         y += 34;
     }
-    const std::string publisher = font.Truncate(game.publisher, 16, W - 40);
-    font.Draw(canvas, (W - font.Measure(publisher, 16)) / 2, H - 26, publisher, 16, MakeColor(255, 255, 255, 0xB0));
+    const std::string publisher = font.TruncateRaw(game.publisher, 16, W - 40);
+    font.DrawRaw(canvas, (W - font.MeasureRaw(publisher, 16)) / 2, H - 26, publisher, 16, MakeColor(255, 255, 255, 0xB0));
     Image image;
     image.w = W;
     image.h = H;
@@ -13000,16 +13063,19 @@ void App::DrawGameHead(Canvas& c, int x, int y, int w, const Game& game, const c
         c.BlitIcon(game.icon, game.icon_size, x + 24, y + 16, 64);
         tx = x + 24 + 64 + 18;
     }
-    font.Draw(c, tx, y + 44, font.Truncate(game.title, 26, x + w - 28 - tx), 26, kColText);
-    std::string under = section ? section : game.publisher;
-    if (!section) {
-        for (const std::string& more : {game.version.empty() ? std::string{} : "v" + game.version, game.note}) {
-            if (!more.empty()) {
-                under += (under.empty() ? "" : "   ") + more;
-            }
+    font.DrawRaw(c, tx, y + 44, font.TruncateRaw(game.title, 26, x + w - 28 - tx), 26, kColText);
+    if (section) {
+        font.Draw(c, tx, y + 72, font.Truncate(section, 17, x + w - 28 - tx), 17, kColAccent);
+        return;
+    }
+    // (the publisher and the version as they are, the note in the menu's language: "1 update", "Game card dump (.xci)")
+    std::string under = game.publisher;
+    for (const std::string& more : {game.version.empty() ? std::string{} : "v" + game.version, std::string{I18n::Tr(game.note)}}) {
+        if (!more.empty()) {
+            under += (under.empty() ? "" : "   ") + more;
         }
     }
-    font.Draw(c, tx, y + 72, font.Truncate(under, 17, x + w - 28 - tx), 17, section ? kColAccent : kColTextDim);
+    font.DrawRaw(c, tx, y + 72, font.TruncateRaw(under, 17, x + w - 28 - tx), 17, kColTextDim);
 }
 
 void App::DrawSheet(Canvas& c) {
@@ -13327,7 +13393,7 @@ void App::DrawHealth(Canvas& c) {
         }
     }
 
-    font.Draw(c, x + 34, y + h - 22, font.TruncateFront(game->path, 16, w - 68), 16, kColTextDim);
+    font.DrawRaw(c, x + 34, y + h - 22, font.TruncateFrontRaw(game->path, 16, w - 68), 16, kColTextDim);
     DrawHints(c, {{"B", "Back"}});
 }
 
@@ -13560,7 +13626,7 @@ void App::DrawPicker(Canvas& c) {
         } else {
             c.FillRoundRect(x + 28, ry, w - 56, row_h, 9, kColSurface);
         }
-        font.Draw(c, x + 50, CenterBaseline(ry, row_h, 18), font.Truncate(picker_folders[index], 18, w - 120), 18, kColText);
+        font.DrawRaw(c, x + 50, CenterBaseline(ry, row_h, 18), font.TruncateRaw(picker_folders[index], 18, w - 120), 18, kColText);
     }
     if (count == 0) {
         font.Draw(c, x + 34, y + 140, "No subfolders.", 18, kColTextDim);
@@ -13686,7 +13752,7 @@ void App::DrawLogViewer(Canvas& c) {
                 } else if (log_is_crash && (line.rfind("ended:", 0) == 0 || line.rfind("console's record:", 0) == 0)) {
                     col = kColWarnText;
                 }
-                font.Draw(c, pane_x + 16, ly, font.Truncate(line, 15, line_w), 15, col);
+                font.DrawRaw(c, pane_x + 16, ly, font.TruncateRaw(line, 15, line_w), 15, col);  // (a log, as it was written)
             }
             ly += 21;
         }

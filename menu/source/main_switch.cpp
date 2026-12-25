@@ -19,6 +19,7 @@
 #include <switch.h>
 
 #include "app.h"
+#include "i18n.h"
 #include "gpu.h"
 #include "sound.h"
 #include "lfs/lfs_run.h"
@@ -1027,6 +1028,17 @@ int main(int argc, char** argv) {
     auto canvas = std::make_unique<Canvas>();
     auto app = std::make_unique<Flow::App>();
     app->SetSelf(self);
+    {  // (the console's language, for the menu's own when menu_language is "auto": i18n.h)
+        u64 code = 0;
+        if (R_SUCCEEDED(setInitialize())) {
+            if (R_SUCCEEDED(setGetSystemLanguage(&code))) {
+                char text[9] = {0};
+                std::memcpy(text, &code, 8);
+                I18n::SetSystemLanguage(text);
+            }
+            setExit();
+        }
+    }
     app->PreStart(); // (the settings: the renderer is one of them. Start, which may put back a start's work, once it can be shown)
 
     // The GPU, unless the settings say software, or "Automatic" and it failed before. Anything wrong: software, as before.

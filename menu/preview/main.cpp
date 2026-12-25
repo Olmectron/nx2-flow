@@ -26,6 +26,7 @@
 
 #include "compat_extract.h"
 #include "app.h"
+#include "i18n.h"
 #include "platform.h"
 #include "transfer.h"
 
@@ -954,6 +955,10 @@ int PointerEveryStyle(Run& run, const std::string& card) {
 }
 
 int main(int argc, char** argv) {
+    // (PREVIEW_LANG=es: the pictures in that language, as the console's own with menu_language left on Automatic; i18n.h)
+    if (const char* lang = std::getenv("PREVIEW_LANG")) {
+        I18n::SetSystemLanguage(lang);
+    }
     if (argc != 3) {
         std::printf("preview <card folder> <output folder>\n");
         return 1;
@@ -1701,5 +1706,12 @@ int main(int argc, char** argv) {
     scripts.Press(Key('b'), 30);
     ViewsManager(scripts);
     PointerEveryStyle(scripts, argv[1]);
+    // (in another language: the texts drawn that it has no line for, beside the pictures, for whoever translates it)
+    if (const std::string missing = I18n::MissingText(); !missing.empty()) {
+        if (std::FILE* f = std::fopen((std::string{argv[2]} + "/missing.txt").c_str(), "wb")) {
+            std::fwrite(missing.data(), 1, missing.size(), f);
+            std::fclose(f);
+        }
+    }
     return 0;
 }
