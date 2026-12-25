@@ -2205,6 +2205,10 @@ int nx2_game_open(const char *path) {
         nx2_wide_ok = nx2_compat && (allowed & 0x3f) == 0x3f;
         setting("logwait", said, sizeof said);
         nx2_log_behind = !strcmp(said, "off");
+        extern int nx2_sdcard;  // (rom.c)
+        setting("sdcard", said, sizeof said);
+        nx2_sdcard = !strcmp(said, "on");
+        if (nx2_sdcard) nx2_log("[game] game.cfg sdcard=on: a code mod that asks for the SD card is given the game's own folder as the card\n");
         setting("cores", said, sizeof said);
         if (!strcmp(said, "wide")) {
             nx2_wide = nx2_wide_ok;
