@@ -67,8 +67,24 @@ another build of the game (another version), or one more, such as `subsdk9`, whe
 `.ips` patch isn't there or isn't for this version, or the mod is of the kind below that doesn't work. `exefs=on` in `game.cfg` loads
 them all the same, and `exefs=off` leaves only these modules out.
 
-The patch and the module go together: turn both on, or both off. With the patch alone, the game jumps to code that isn't there and
-closes.
+The patch and the module go together, and either one alone is left out, so turning a mod off in **Mods** is enough:
+
+- **The module without its patch**: not loaded, as said above.
+- **The patch without its module** (the mod is off): the game would jump to code that isn't there and close. A patch whose changes lead
+  out of the game's `main` is left out when no mod's module is on. The other patches are applied as always.
+- **Two mods with the same module** (`subsdk9`, usually): only the later one's is loaded, and the other's patch would lead into the
+  wrong mod's code. That patch is left out when it is in a folder of the mod's own name: `exefs_patches/<name>/` for `modsets/<name>/`.
+  With other names nx2-flow can't tell whose it is, applies it, and warns in the log that the game may close: turn that patch off.
+
+`log.txt` says what was left out and why, and also when two mods have the same file (the later one's is used) or two patches change the
+same place in `main`:
+
+```
+[patch] main (...): mymod/....ips left out: it is a mod's static hooks, and that mod's module (modsets/<name>/exefs/) isn't on
+[patch] main (...): mymod/....ips left out: its mod's subsdk9 isn't used, sdmc:/nx2-flow/<id>/modsets/other/exefs has it
+[mods] two mods have subsdk9: sdmc:/nx2-flow/<id>/modsets/other/exefs's is used, as it is later in the list, and ...'s isn't
+[mods] two mods have a file: sdmc:/... is used, as it is later in the list, and sdmc:/... isn't
+```
 
 **Only mods made with static hooks work.** A Switch mod of code (exlaunch, Skyline) usually changes the game's code as it runs, and a
 game started by nx2-flow's game loader can't have its code written to. Mods built with exlaunch's `EXL_STATIC_HOOKS` don't: their

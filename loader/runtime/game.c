@@ -501,6 +501,76 @@ static void ips_log_cb(const char *rel_path, Nx2IpsStatus status, const Nx2IpsRe
     }
 }
 
+// Mods with code that don't go together. A static hooks mod is two halves (xmod.h): a patch of main, in exefs_patches/<name>/, that leads
+// to its module, in modsets/<name>/exefs/. The patch alone would send the game where there is nothing, and with another mod's module
+// there, to the middle of that one's code: either closes the game. So a patch of main that leads out of it is left out when no mod's
+// module is to be loaded, or when it is of a mod in modsets/ whose module isn't (the mod is off, or a later one has that module too).
+#define MOD_MODULES 12
+static const char *const *module_order;           // (main, subsdk0... sdk: nx2_game_open)
+static u32 mod_only;                              // (a bit for each of them that a mod brings: main, and those the game hasn't)
+static char mod_module_of[MOD_MODULES][256];      // (the exefs folder each is to be loaded from; empty: none)
+static int mod_module_there;
+static int exefs_has(const char *exefs, const char *module) {
+    char path[300];
+    struct stat st;
+    return snprintf(path, sizeof path, "%s/%s", exefs, module) < (int)sizeof path && !stat(path, &st) && S_ISREG(st.st_mode);
+}
+typedef struct {
+    IpsLogCtx log;
+    u8 *img, *kept, *first;  // (as it is, as it was before the last patch, and before any)
+    u64 image_size, code_size, end;
+    u32 own;                 // (words of the game's own code that look like such a way)
+    unsigned left, leading;  // (left out; applied, and leading to a module)
+} PatchFit;
+static int patch_module_off(const char *rel_path, char *why, size_t room) {
+    if (!mod_module_there) return snprintf(why, room, "it is a mod's static hooks, and that mod's module (modsets/<name>/exefs/) isn't on"), 1;
+    char exefs[256];
+    const char *const slash = strchr(rel_path, '/');
+    if (!slash || snprintf(exefs, sizeof exefs, "sdmc:%s/modsets/%.*s/exefs", home, (int)(slash - rel_path), rel_path) >= (int)sizeof exefs) return 0;
+    int off = 0;
+    for (u32 k = 0; k < MOD_MODULES; k++) {
+        if (!(mod_only >> k & 1) || !exefs_has(exefs, module_order[k])) continue;
+        if (!strcmp(mod_module_of[k], exefs)) return 0;
+        off = 1;
+        if (mod_module_of[k][0]) snprintf(why, room, "its mod's %s isn't used, %.255s has it", module_order[k], mod_module_of[k]);
+        else snprintf(why, room, "its mod isn't on");
+    }
+    return off;
+}
+static void patch_fit_cb(const char *rel_path, Nx2IpsStatus status, const Nx2IpsResult *result, void *user) {
+    PatchFit *const fit = user;
+    if (status == NX2_IPS_OK) {
+        const u32 ways = nx2_ways_past(fit->img, fit->code_size, fit->end);
+        char why[360];
+        if (ways > fit->own && patch_module_off(rel_path, why, sizeof why)) {
+            memcpy(fit->img, fit->kept, fit->image_size);
+            fit->left++;
+            nx2_log("[patch] %s (%s): %s left out: %s\n", fit->log.module_name, fit->log.build_id, rel_path, why);
+            return;
+        }
+        if (ways > fit->own) fit->leading++, fit->own = ways;
+        // (what an earlier patch had changed, and this one changes again)
+        u32 again = 0;
+        u64 where = 0;
+        if (fit->first)
+            for (u64 a = 0; a + 4 <= fit->image_size; a += 4)
+                if (r32(fit->img + a) != r32(fit->kept + a) && r32(fit->kept + a) != r32(fit->first + a) && !again++) where = a;
+        if (again)
+            nx2_log("[patch] %s (%s): %s changes %u words that an earlier patch had changed (the first at %x): the two may not go together\n",
+                    fit->log.module_name, fit->log.build_id, rel_path, (u64)again, where);
+        if (!fit->first && (fit->first = nx2_big_alloc(fit->image_size, 0))) memcpy(fit->first, fit->kept, fit->image_size);
+        memcpy(fit->kept, fit->img, fit->image_size);
+    }
+    ips_log_cb(rel_path, status, result, &fit->log);
+}
+// where a module's bss ends (its header's word for it, or its MOD0's when that is further)
+static u64 module_end(const u8 *img, u64 image_size, u64 bss_size) {
+    const u64 mod0 = r32(img + 4), end = image_size + bss_size;
+    if (mod0 + 0x1C > image_size || memcmp(img + mod0, "MOD0", 4)) return end;
+    const u64 bss_end = mod0 + (u64)r32(img + mod0 + 12);
+    return bss_end > end ? bss_end : end;
+}
+
 static int module_load_nso(unsigned k, const char *name, u8 *nso, u64 nso_size, const char *patches_dir);
 // A module's file in the NUP, read whole; NULL: it can't be read, or isn't one.
 static u8 *module_bytes(const char *name, u64 file) {
@@ -702,7 +772,20 @@ static int module_load_nso(unsigned k, const char *name, u8 *nso, u64 nso_size, 
             {mem[2], size[2]},
         };
         const IpsLogCtx ctx = {name, bid_hex};
-        patched = nx2_ips_apply_dir(patches_dir, build_id, img, image_size, segs, 3, ips_log_cb, (void *)&ctx);
+        PatchFit fit = {ctx, img, NULL, NULL, image_size, size[0], 0, 0, 0, 0};
+        if (!strcmp(name, "main") && (fit.kept = nx2_big_alloc(image_size, 0))) {
+            memcpy(fit.kept, img, image_size);
+            fit.end = (module_end(img, image_size, bss_size) + 0xFFF) & ~0xFFFull;
+            fit.own = nx2_ways_past(img, size[0], fit.end);
+            patched = nx2_ips_apply_dir(patches_dir, build_id, img, image_size, segs, 3, patch_fit_cb, &fit) - fit.left;
+            nx2_big_free(fit.kept), nx2_big_free(fit.first);
+            u32 modules = 0;
+            for (u32 m = 0; m < MOD_MODULES; m++) modules += mod_module_of[m][0] != 0;
+            if (fit.leading > modules)
+                nx2_log("[patch] main (%s): %u patches lead to mods' modules, and %u of those are on: the game may close. Turn off the patches of "
+                        "the mods that are off\n", bid_hex, (u64)fit.leading, (u64)modules);
+        } else
+            patched = nx2_ips_apply_dir(patches_dir, build_id, img, image_size, segs, 3, ips_log_cb, (void *)&ctx);
     }
     if (nx2_compat && !strcmp(name, "compat1")) {
         const char *how = "game.cfg's compat_memory";
@@ -869,6 +952,7 @@ typedef struct {
     char *loose;         // the card's files laid over the image's: their paths, one after another
     u64 loose_size, loose_room;
     u32 replaced, added;
+    u32 shared;          // (files that two of the mods have)
 } Rom;
 static Rom roms[NX2_ROM_IMAGES];
 static u32 rom_count;
@@ -938,6 +1022,8 @@ static u32 dir_under(Rom *r, u32 parent, const u8 *name, u32 len) {
 static int file_put(Rom *r, u32 dir, const u8 *name, u32 len, u8 kind, u64 size, u64 at, u64 at2) {
     u32 slot, i = child_find(r, dir, name, len, 0, &slot);
     if (i != NONE) {
+        if (kind == 2 && r->files[i].kind == 2 && r->shared++ < 4)  // (two mods have it)
+            nx2_log("[mods] two mods have a file: sdmc:%s is used, as it is later in the list, and sdmc:%s isn't\n", r->loose + at, r->loose + r->files[i].at);
         r->files[i].kind = kind, r->files[i].size = size, r->files[i].at = at, r->files[i].at2 = at2;
         r->replaced++;
         return 0;
@@ -2070,6 +2156,20 @@ int nx2_game_open(const char *path) {
         }
     }
     exefs_there = exefs_set_count > 0;
+    _Static_assert(sizeof order / sizeof *order == MOD_MODULES, "a place for each module");
+    module_order = order, mod_only = 0, mod_module_there = 0;
+    memset(mod_module_of, 0, sizeof mod_module_of);
+    for (u32 k = 0; k < MOD_MODULES; k++) {
+        const int game_has = nup_find(with_code.exefs, order[k]) >= 0;
+        if (!k || !game_has) mod_only |= 1u << k;
+        const char *used = NULL;
+        for (int set = exefs_set_count - 1; set >= 0; set--) {
+            if (!exefs_has(exefs_sets[set], order[k])) continue;
+            if (used) nx2_log("[mods] two mods have %s: %s's is used, as it is later in the list, and %s's isn't\n", order[k], used, exefs_sets[set]);
+            else used = exefs_sets[set];
+        }
+        if (used && (mod_only >> k & 1)) snprintf(mod_module_of[k], sizeof mod_module_of[k], "%s", used), mod_module_there = 1;
+    }
     for (u32 k = 0; k < sizeof order / sizeof *order; k++) {
         const s64 file = nup_find(with_code.exefs, order[k]);
         int loaded_from_mod = 0;
