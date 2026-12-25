@@ -1131,6 +1131,8 @@ static u64 lookup(const char *name) {
 // reads "SDK MW+Nintendo+NintendoSdk_nnSdk-<version>" from them, and ends the program without it), then four words of flags
 // for graphics, movie, audio and the rest (0: none of the console's changes for a particular game). Read from that code,
 // 2026-12-12; the console's own were not seen (the dump's +8 was 0, with kaiHEN's code in rtld's place).
+// The four are the game's in the console's ApplicationCompatibilityInfo.json (game.c, compat_info_read), as the console's own
+// loader gives them, unless game.cfg says others.
 static struct {
     u32 allocated, arguments;
     void *settings;

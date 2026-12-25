@@ -1740,6 +1740,111 @@ static void read_test(void) {
     if (two) fsFileClose(&second);
 }
 
+// What the Switch 2's code for Switch games is told to change for a particular game: the console keeps a list of them in the system
+// data 0400000000000848, a RomFS with ApplicationCompatibilityInfo.json ({"records": [{"application_id": "0x<title>",
+// "target_max_version": ..., "application_layer_info": {"graphics_config": N, "movie_config": N, "audio_config": N, "misc_config": N}},
+// ...]}, the settings left out being 0), and hands the game's to nnCompat at +0xB8..+0xD0 of its settings (compat_start_made, in
+// loader.c). Read here as the game is set up, for its own title, as the defaults of nx2_compat_graphics, _movie, _audio and
+// _misc: game.cfg's compat_graphics and the others still win, and compatinfo=off leaves them as before (0; movie bit 13). On the
+// console with system 23.0.1 the list had 997 games, 531 with graphics settings. Breath of the Wild's is graphics 0x80000, which
+// only one other game has: before a memory pool of 0x2f8000 bytes (neither compressible, virtual nor of shader code) is finalized,
+// nnCompat waits for each of the GPU's channels to be done with it (compat2+2e8570, from the pool's finalizing; in its first 40
+// seconds the game finalized only pools of 0x4000 bytes, 2026-12-23).
+static u8 *compat_info_load(s64 *size) {  // (the whole system data, as read: a few hundred KB)
+    FsStorage st;
+    Result rc = fsOpenDataStorageByDataId(&st, 0x0400000000000848ull, NcmStorageId_BuiltInSystem);
+    if (R_FAILED(rc)) {
+        nx2_log("[compatinfo] the system data 0400000000000848 could not be opened: %x\n", (u64)rc);
+        return 0;
+    }
+    *size = 0;
+    rc = fsStorageGetSize(&st, size);
+    u8 *d = R_SUCCEEDED(rc) && *size > 0x50 && *size <= (8 << 20) ? malloc((size_t)*size + 1) : 0;
+    if (d && R_FAILED(rc = fsStorageRead(&st, 0, d, (u64)*size))) free(d), d = 0;
+    fsStorageClose(&st);
+    if (!d) nx2_log("[compatinfo] the system data 0400000000000848 (%u bytes) could not be read: %x\n", (u64)*size, (u64)rc);
+    else d[*size] = 0;
+    return d;
+}
+// The file of a RomFS by its name (a file at the top: the one this system data has), or 0.
+static const char *compat_romfs_file(const u8 *d, s64 size, const char *name, u64 *length) {
+    const u64 meta = r64(d + 0x38), meta_size = r64(d + 0x40), data = r64(d + 0x48), n = strlen(name);
+    for (u64 o = 0; meta + o + 0x20 <= (u64)size && o < meta_size;) {
+        const u8 *e = d + meta + o;
+        const u64 at = r64(e + 8), len = r64(e + 16);
+        const u32 nlen = r32(e + 28);
+        if (meta + o + 0x20 + nlen > (u64)size) break;
+        if (nlen == n && !memcmp(e + 0x20, name, n) && data + at + len <= (u64)size) return *length = len, (const char *)d + data + at;
+        o += (0x20 + nlen + 3) & ~3ull;
+    }
+    return 0;
+}
+// A number after "key": between from and to, or -1 if the key isn't there.
+static s64 compat_json_number(const char *from, const char *to, const char *key) {
+    char want[40];
+    snprintf(want, sizeof want, "\"%s\"", key);
+    const u64 n = strlen(want);
+    for (const char *p = from; p + n < to; p++) {
+        if (memcmp(p, want, n)) continue;
+        p += n;
+        while (p < to && (*p == ' ' || *p == ':' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+        return p < to && *p >= '0' && *p <= '9' ? (s64)strtoull(p, NULL, 10) : -1;
+    }
+    return -1;
+}
+static void compat_info_read(u64 title) {
+    char off[8];
+    setting("compatinfo", off, sizeof off);
+    if (!strcmp(off, "off")) {
+        nx2_log("[compatinfo] game.cfg compatinfo=off: the Switch 2's code for Switch games is given no settings for this game\n");
+        return;
+    }
+    s64 size;
+    u8 *d = compat_info_load(&size);
+    if (!d) return;
+    u64 length = 0;
+    const char *j = compat_romfs_file(d, size, "ApplicationCompatibilityInfo.json", &length);
+    if (!j) {
+        nx2_log("[compatinfo] no ApplicationCompatibilityInfo.json in the system data 0400000000000848\n");
+        free(d);
+        return;
+    }
+    const char *end = j + length;
+    char id[24];
+    snprintf(id, sizeof id, "\"0x%016llx\"", (unsigned long long)title);
+    const char *at = 0;
+    for (const char *p = j; p + 20 <= end && !at; p++)
+        if (*p == '"' && !memcmp(p, id, 20)) at = p;
+    if (!at) {
+        nx2_log("[compatinfo] %016x isn't in the console's list (%u bytes): its code for Switch games changes nothing for it\n", title, length);
+        free(d);
+        return;
+    }
+    // (the game's record: up to the next one's application_id; its settings in application_layer_info's braces, not in
+    // system_layer_info's, which are the console's own)
+    const char *stop = at + 20;
+    while (stop + 16 < end && memcmp(stop, "\"application_id\"", 16)) stop++;
+    if (stop + 16 >= end) stop = end;
+    const char *layer = 0;
+    for (const char *p = at; p + 24 <= stop && !layer; p++)
+        if (!memcmp(p, "\"application_layer_info\"", 24)) layer = p + 24;
+    const char *open = layer, *close = 0;
+    while (open && open < stop && *open != '{') open++;
+    for (const char *p = open; p && p < stop && !close; p++)
+        if (*p == '}') close = p;
+    static const char *const keys[4] = {"graphics_config", "movie_config", "audio_config", "misc_config"};
+    u64 *const into[4] = {&nx2_compat_graphics, &nx2_compat_movie, &nx2_compat_audio, &nx2_compat_misc};
+    for (int k = 0; k < 4 && close; k++) {
+        const s64 v = compat_json_number(open, close, keys[k]);
+        if (v > 0) *into[k] = (u64)v;
+    }
+    const s64 max = compat_json_number(at, stop, "target_max_version");
+    nx2_log("[compatinfo] %016x in the console's list: graphics %x, movie %x, audio %x, misc %x (up to version %x)%s\n", title,
+            nx2_compat_graphics, nx2_compat_movie, nx2_compat_audio, nx2_compat_misc, (u64)max,
+            close ? "" : ", none of them for the game");
+    free(d);
+}
+
 // Whole modules' bss (whole.c: nx2_map_modules runs after main.c adjusts the loader's stretch).
 static u64 modules_bss_need(void) {
     u64 bss_need = 0;
@@ -2024,7 +2129,9 @@ int nx2_game_open(const char *path) {
         if (compat_game_mb < 1024 || compat_game_mb > 16384) compat_game_mb = 3285;  // (the Switch's, as nnCompatThin tells it)
         // GetMovieControlData() bit 13 restores Switch 1's video-frame-count=4 in compat2's movie::Decoder (default 8).
         // Faster Switch 2 decoding otherwise fills 8 uncopied output slots, stalling players that only drain when queued <= 7 (1 + 8 = 9).
-        nx2_compat_movie = 1ull << 13;
+        // (the console's list for this game first, as the defaults; movie's bit 13 with whatever it says)
+        compat_info_read(title);
+        nx2_compat_movie |= 1ull << 13;
         char flag[24];
         setting("compat_graphics", flag, sizeof flag);
         if (flag[0]) nx2_compat_graphics = (u64)strtoull(flag, NULL, 0);
