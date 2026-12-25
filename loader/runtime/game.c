@@ -1022,7 +1022,7 @@ static u32 dir_under(Rom *r, u32 parent, const u8 *name, u32 len) {
 static int file_put(Rom *r, u32 dir, const u8 *name, u32 len, u8 kind, u64 size, u64 at, u64 at2) {
     u32 slot, i = child_find(r, dir, name, len, 0, &slot);
     if (i != NONE) {
-        if (kind == 2 && r->files[i].kind == 2 && r->shared++ < 4)  // (two mods have it)
+        if (kind == 2 && r->files[i].kind == 2 && r->shared++ < 3)  // (two mods have it)
             nx2_log("[mods] two mods have a file: sdmc:%s is used, as it is later in the list, and sdmc:%s isn't\n", r->loose + at, r->loose + r->files[i].at);
         r->files[i].kind = kind, r->files[i].size = size, r->files[i].at = at, r->files[i].at2 = at2;
         r->replaced++;
@@ -2498,9 +2498,12 @@ int nx2_game_open(const char *path) {
                 if (snprintf(with, sizeof with, "%s/romfs", folder) < (int)sizeof with && R_SUCCEEDED(fsFsGetEntryType(sd, with, &kind)) && kind == FsDirEntryType_Dir)
                     strcpy(folder, with);
                 const u32 replaced = roms[0].replaced, added = roms[0].added;
-                if (!lay_card(&roms[0], sd, folder, 0, 0))
-                    nx2_log("[mods] sdmc:%s: %u files laid over the game's own, %u more that the game hasn't\n", folder, (u64)(roms[0].replaced - replaced),
-                            (u64)(roms[0].added - added));
+                roms[0].shared = 0;  // (each mod's first few are named)
+                if (!lay_card(&roms[0], sd, folder, 0, 0)) {
+                    nx2_log("[mods] sdmc:%s: %u files laid over the game's own, %u more that the game hasn't\n", folder,
+                            (u64)(roms[0].replaced - replaced - roms[0].shared), (u64)(roms[0].added - added));
+                    if (roms[0].shared) nx2_log("[mods] sdmc:%s: %u files in place of other mods', as it is later in the list\n", folder, (u64)roms[0].shared);
+                }
                 else nx2_log("[mods] sdmc:%s isn't there\n", folder);
             }
             if (!several[0] || !next) break;

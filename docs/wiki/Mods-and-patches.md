@@ -84,6 +84,7 @@ same place in `main`:
 [patch] main (...): mymod/....ips left out: its mod's subsdk9 isn't used, sdmc:/nx2-flow/<id>/modsets/other/exefs has it
 [mods] two mods have subsdk9: sdmc:/nx2-flow/<id>/modsets/other/exefs's is used, as it is later in the list, and ...'s isn't
 [mods] two mods have a file: sdmc:/... is used, as it is later in the list, and sdmc:/... isn't
+[mods] sdmc:/nx2-flow/<id>/modsets/other: 16 files in place of other mods', as it is later in the list
 ```
 
 **Only mods made with static hooks work.** A Switch mod of code (exlaunch, Skyline) usually changes the game's code as it runs, and a
