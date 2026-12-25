@@ -1136,14 +1136,25 @@ u32 nx2_cpu_mhz(void) {
 // the kernel's own (WaitForAddress, "wait if this is zero", no time to wait): an address that can't be read is an answer, not a fault.
 // 512 looks each 30 ms, each time round at another word of each piece; a piece found used isn't looked at again, so what the game
 // gave back since still counts.
+// A game can keep its memory in main's own bss instead (one of 3 GB, with no heap at all: the panel said 0%, 2026-12-25). The loader
+// gives a bss clear too: when it is larger than the heap, it is what is looked at.
 enum { RAM_PIECE = 0x10000, RAM_PIECES = 1 << 18, RAM_LOOKS = 512 };
 static u32 ram_map[RAM_PIECES / 32], ram_found, ram_rounds;
+static u64 ram_in_bss(u64 heap, u64 *at) {  // (its size, and where: 0, the heap is what to look at)
+    const Nx2Module *m = &nx2_modules[0];
+    const u64 from = (nx2_images[0].image_size + 0xFFF) & ~0xFFFull;
+    if (!m->data || m->end <= from || m->end - from <= heap) return 0;
+    *at = (u64)m->data + (from - m->data_off);
+    return m->end - from;
+}
 static void ram_look(void) {
     static u64 base;
     static u32 last, at_piece, rnd = 1;
     u64 at, heap, more, told;
     int probe;
     nx2_game_memory(&at, &heap, &more, &told, &probe);
+    const u64 bss = ram_in_bss(heap, &at);
+    if (bss) heap = bss;
     const u32 n = heap / RAM_PIECE < RAM_PIECES ? (u32)(heap / RAM_PIECE) : RAM_PIECES;
     if (at != base || n < last) memset(ram_map, 0, sizeof ram_map), ram_found = ram_rounds = at_piece = 0;  // (another heap, or a smaller one)
     base = at, last = n;
@@ -1164,17 +1175,18 @@ static void ram_sample(void) {
     int probe;
     nx2_game_memory(&at, &heap, &more, &told, &probe);
     // (a game that has the kernel map its memory as it goes, with little or no heap: out of what it was told there is)
-    const u64 used = (u64)ram_found * RAM_PIECE + more;
-    u64 most = heap >= told / 4 ? heap + more : told;
+    // (and one that has its memory in main's bss: that, and what it was told of or has taken besides; its small heap counts as used)
+    const u64 bss = ram_in_bss(heap, &at), used = (u64)ram_found * RAM_PIECE + more + (bss ? heap : 0);
+    u64 most = bss ? bss + (heap + more > told ? heap + more : told) : heap >= told / 4 ? heap + more : told;
     if (most < used) most = used;
-    const int known = most && (heap ? probe && ram_rounds : more != 0);
+    const int known = most && (heap || bss ? probe && ram_rounds : more != 0);
     meters.ram_used = (u32)(used >> 20), meters.ram_most = (u32)(most >> 20);
     meters.ram = known ? (int)(used * 100 / most) : -1;
     static int said = -10;
     if (known && meters.ram >= said + 10) {
         said = meters.ram - meters.ram % 10;
-        nx2_log("[overlay] the game has used %u MB of its %u MB of memory (%u%%): %u MB of heap, %u MB mapped besides, told of %u MB\n", (u64)meters.ram_used,
-                (u64)meters.ram_most, (u64)meters.ram, heap >> 20, more >> 20, told >> 20);
+        nx2_log("[overlay] the game has used %u MB of its %u MB of memory (%u%%): %u MB of heap, %u MB mapped besides, told of %u MB; %u MB of main's own (bss)\n", (u64)meters.ram_used,
+                (u64)meters.ram_most, (u64)meters.ram, heap >> 20, more >> 20, told >> 20, bss >> 20);
     }
 }
 
