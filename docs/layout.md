@@ -22,6 +22,7 @@ On a Switch 1 the menu is called nxflow, and both programs go in `/switch/nxflow
 /nx2-flow/covers/<ID>.jpg|png      a game's front cover;  covers/full/<ID>.jpg|png  the whole wrap
 /nx2-flow/covers/ids.txt           lines of <title id>=<GameTDB code>: which code a game's cover is filed under
 /nx2-flow/cache/                   the menu's own: what it read of each NUP file (library.txt) and the games' icons
+/nx2-flow/cache/last-runs.txt      the menu's own: of each game, the last run that ended badly it has told of (said once)
 /nx2-flow/transfer.log             the menu's own: the figures of every large file received from a computer
 /nx2-flow/<title id>/              one game's folder, named by its title id (16 hex digits, lower case):
     save/                            its saved data: the slot named "default"

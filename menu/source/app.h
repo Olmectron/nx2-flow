@@ -136,7 +136,7 @@ private:
                      Enlarge, UseLoaderSaves, DeleteDups, DeleteMarked, DeleteMarkedSure, Bits, BitsSure, Services, Dump, Exit, ProgressOff, LeftGame,
                      DeleteFile, DeleteFileSure, Cut, Join, UsbSpeed, OverlaySure,
                      RestoreBackup, DeleteBackup, RestoreAside, NoCompat, StandInOn, StandInOff, DeleteNro, UngroupFolder,
-                     HostSure, OldSaves, UseLayeredSaves, StuckFix, StuckSure };
+                     HostSure, OldSaves, UseLayeredSaves, StuckFix, StuckSure, LastRun };
 
     struct Row {
         std::string label;
@@ -232,6 +232,11 @@ private:
     void UpdatePickGame(const Input& in);
     // A game an earlier start left in a title's place with no record: asked about, put back into its folder or a chosen one.
     void AskLeftGame(const std::string& said);
+    /// As the menu opens: a game whose last run ended badly since the menu last said so (its crash.txt, or the game loader's
+    /// "running" left and the console's record of a fault), said once, with its log and its Troubleshooting a button away.
+    void LookAtLastRuns();
+    /// That game selected (its title id): false when it isn't on the shelf.
+    bool SelectGameById(const std::string& id);
     void OpenPickFolder();
     void UpdatePickFolder(const Input& in);
     void DrawPickFolder(SwitchFrontend::Ui::Canvas& c);
@@ -672,6 +677,7 @@ private:
     std::vector<std::string> build_ids;      // (the game's modules', when its exefs/ is on the card)
     int advanced_cursor{};
     Settings game_cfg;
+    std::string last_run_id; // (the game LookAtLastRuns spoke of: its title id)
     std::vector<std::string> mod_sets;
     std::vector<std::string> save_slots; // "default" first.
     int saves_cursor{};

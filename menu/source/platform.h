@@ -152,6 +152,11 @@ struct LeftGame {
     std::string home;
 };
 LeftGame LeftInPlace();
+/// The console's own record of a program it closed for a fault (an error 2168-) written from `from` to `to` (the console's
+/// clock, seconds; `to` 0: no bound), in words in `said`: what tells a game loader's run that ended in a fault from one closed
+/// from the HOME menu, when neither left a word. 1: there is one; 0: none; -1: the records can't be asked (a Switch 1, whose
+/// game loader writes its crash.txt itself; a console that doesn't let this program ask). Only reads.
+int LastFault(std::int64_t from, std::int64_t to, std::string& said);
 /// Whether a folder (a path of the card) can take that game: it holds none of the parts the game has, or isn't there yet.
 bool LeftFits(const std::string& card_path);
 /// That game moved into the folder (made if need be), and the title's own mods back in their place. `message` says what was

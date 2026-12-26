@@ -369,6 +369,9 @@ line names it (`none`: no kind). Patches don't follow the **Mods** row: each is 
 
 The bottom of this page shows where the game's things are: its folder, log, crash report, saved data and file.
 
+When the menu opens after a game whose last run ended badly (a new `crash.txt`; on a Switch 2, a run the console closed for
+a fault, by its own error records), it says so once, with the error: **A** shows its log, **X** opens this page.
+
 ### Library
 
 | Row | What it does |

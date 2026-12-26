@@ -122,6 +122,9 @@ LayeredPreview PreviewLayered(const LayeredStart&) {
 LeftGame LeftInPlace() {
     return {};
 }
+int LastFault(std::int64_t, std::int64_t, std::string&) {
+    return -1;
+}
 bool LeftFits(const std::string&) {
     return false;
 }

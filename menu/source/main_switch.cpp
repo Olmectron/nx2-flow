@@ -632,6 +632,82 @@ bool PutLeftBack(const std::string& card_path, std::string& message) {
     message = msg;
     return ok;
 }
+int LastFault(std::int64_t from, std::int64_t to, std::string& said) {
+    said.clear();
+#if defined(__SWITCH2__) && !defined(NX2FLOW_SWITCH1)
+    // (as the game loader's erpt.c asks it, at a game's next start: the reports' list, newest first, and of those written in
+    // the time asked, the first one's error code, the first thing in a report. Nothing else of a report is read)
+    Service r, mgr;
+    if (R_FAILED(smGetService(&r, "erpt:r"))) {
+        return -1;
+    }
+    if (R_FAILED(serviceDispatch(&r, 1, .out_num_objects = 1, .out_objects = &mgr))) {
+        serviceClose(&r);
+        return -1;
+    }
+    static u8 list[0x15E8];
+    int found = -1;
+    const u32 type = 2;
+    if (R_SUCCEEDED(serviceDispatchIn(&mgr, 0, type, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                                      .buffers = {{list, sizeof list}}))) {
+        found = 0;
+        u32 count = 0;
+        std::memcpy(&count, list, 4);
+        for (u32 k = 0; k < count && k < 12 && said.empty(); k++) {
+            s64 when = 0;
+            std::memcpy(&when, list + 8 + k * 0x70 + 0x40, 8);
+            if (from && when < from - 5) {
+                break;
+            }
+            if (to && when > to + 90) {
+                continue;
+            }
+            Service rep;
+            if (R_FAILED(serviceDispatch(&r, 0, .out_num_objects = 1, .out_objects = &rep))) {
+                break;
+            }
+            struct {
+                u8 id[20];
+            } in;
+            std::memcpy(in.id, list + 8 + k * 0x70 + 4, 20);
+            static u8 head[0x400];
+            u32 got = 0;
+            if (R_SUCCEEDED(serviceDispatchIn(&rep, 0, in)) &&
+                R_SUCCEEDED(serviceDispatchOut(&rep, 1, got, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                                               .buffers = {{head, sizeof head}}))) {
+                for (u32 at = 0; at + 24 < got && at + 24 < sizeof head; at++) {
+                    if (std::memcmp(head + at, "ErrorCode", 9) || (head[at + 9] & 0xE0) != 0xA0) {
+                        continue;
+                    }
+                    const u32 len = head[at + 9] & 31;
+                    const std::string code(reinterpret_cast<const char*>(head + at + 10), std::min<u32>(len, 31));
+                    if (code.rfind("2168-", 0) != 0) {
+                        break;
+                    }
+                    const char* what = code == "2168-0000"   ? "an instruction the processor doesn't know"
+                                       : code == "2168-0001" ? "a jump to a place with no code (instruction abort)"
+                                       : code == "2168-0002" ? "memory read or written where there is none (data abort)"
+                                       : code == "2168-0003" ? "a misaligned access"
+                                       : code == "2168-0006" ? "the program ended itself (a break)"
+                                       : code == "2168-0008" ? "a system call the kernel didn't allow"
+                                                             : "a fault";
+                    said = "error " + code + ": " + what;
+                    found = 1;
+                    break;
+                }
+            }
+            serviceDispatch(&rep, 4);  // (the report closed, as erpt.c does)
+            serviceClose(&rep);
+        }
+    }
+    serviceClose(&mgr);
+    serviceClose(&r);
+    return found;
+#else
+    (void)from, (void)to;
+    return -1;
+#endif
+}
 bool EnlargeSave(std::string& message) {
     static char msg[700];
     const bool ok = lfs_enlarge(msg, sizeof msg) == 0;

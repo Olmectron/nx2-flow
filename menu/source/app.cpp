@@ -733,6 +733,9 @@ void App::Start() {
     }
     NoteCard(true);
     ResumeCut();
+    if (ask == Ask::None && sources_known) {
+        LookAtLastRuns();
+    }
     if (!sources_known) {
         OpenSources(true); // (asked once: where the games are)
     }
@@ -4187,6 +4190,114 @@ static std::vector<std::string> game_folders_of(const std::string& games_folder)
     return out;
 }
 
+// A game's last run that ended badly, said as the menu opens. The game loader leaves in the game's folder crash.txt, when it
+// knew the run ended badly (an abort, a function no module has; on a Switch 1 a fault too), and "running" from a run's start to
+// its end. On a Switch 2 a fault ends the program with no word: "running" is left, and the console's own records tell a fault
+// from a close from the HOME menu (Platform::LastFault); the game loader writes that run's crash.txt only at the game's next
+// start. Each run is said once: kCache/last-runs.txt keeps, by title id, the time of the last one said.
+void App::LookAtLastRuns() {
+    const std::string seen_path = std::string{kCache} + "/last-runs.txt";
+    const bool first = !Exists(seen_path);  // (the first time: what is there already is old news, kept quiet)
+    Settings seen = ReadSettings(seen_path);
+    const auto mtime = [](const std::string& card_path) -> std::int64_t {
+        struct stat st {};
+        return stat(OnCard(card_path).c_str(), &st) == 0 ? static_cast<std::int64_t>(st.st_mtime) : 0;
+    };
+    std::string newest_id, newest_title, newest_what;
+    std::int64_t newest = 0;
+    std::set<std::string> looked;
+    bool changed = first;
+    for (const Game& g : games) {
+        if (!g.IsGame() || g.id.empty() || !looked.insert(g.id).second) {
+            continue;
+        }
+        const std::string folder = g.Folder();
+        const std::int64_t said_at = std::strtoll(Value(seen, g.id.c_str()).c_str(), nullptr, 10);
+        std::int64_t when = 0;
+        std::string what;
+        if (const std::int64_t crash = mtime(folder + "/crash.txt"); crash > said_at) {
+            std::string ended, record;
+            if (std::FILE* f = std::fopen(OnCard(folder + "/crash.txt").c_str(), "rb")) {
+                char line[512];
+                for (int k = 0; k < 12 && std::fgets(line, sizeof line, f); ++k) {
+                    std::string text = line;
+                    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+                        text.pop_back();
+                    }
+                    if (text.rfind("ended:", 0) == 0) {
+                        ended = text.substr(text.find_first_not_of(' ', 6) == std::string::npos ? 6 : text.find_first_not_of(' ', 6));
+                    } else if (text.rfind("console's record:", 0) == 0) {
+                        record = text.substr(std::min(text.size(), std::size_t{18}));
+                    }
+                }
+                std::fclose(f);
+            }
+            // (one written at the next start, of a run already said from the console's record: that run, said once)
+            const bool late = ended.find("the console closed the program") != std::string::npos || ended.find("with no word") != std::string::npos;
+            if (late && Value(seen, (g.id + ".late").c_str()) == "1") {
+                seen[g.id] = std::to_string(crash);
+                seen[g.id + ".late"].clear();
+                changed = true;
+            } else {
+                when = crash;
+                what = !record.empty() ? record : !ended.empty() ? ended : std::string{"a crash was recorded (crash.txt)"};
+            }
+        }
+        if (std::FILE* f = std::fopen(OnCard(folder + "/running").c_str(), "rb")) {
+            long long began = 0;
+            if (std::fscanf(f, "%lld", &began) != 1) {
+                began = 0;
+            }
+            std::fclose(f);
+            if (began > said_at && began > when) {
+                const std::int64_t log_at = mtime(folder + "/log.txt");
+                std::string said;
+                if (Platform::LastFault(began, log_at > began ? log_at : 0, said) > 0) {
+                    when = began;
+                    what = said;
+                    seen[g.id + ".late"] = "1";
+                }
+                // (none: closed from the HOME menu, or the console turned off; can't be asked: its crash.txt says it later)
+            }
+        }
+        if (!when) {
+            continue;
+        }
+        seen[g.id] = std::to_string(when);
+        changed = true;
+        if (!first && when > newest) {
+            newest = when;
+            newest_id = g.id;
+            newest_title = g.own_title.empty() ? g.title : g.own_title;
+            newest_what = what;
+        }
+    }
+    if (changed) {
+        MakeFolders(kCache);
+        WriteSettings(seen_path, seen);
+    }
+    if (newest_id.empty()) {
+        return;
+    }
+    last_run_id = newest_id;
+    PutQuestion(Ask::LastRun, newest_title + " closed with an error",
+                "Its last run ended: " + newest_what + ". Its log says what it was doing. Troubleshooting has its Detailed log and "
+                "its other options; when you report it, send its crash.txt and log.txt (" + std::string{kHome} + "/" + newest_id + "/).",
+                "View log", "OK", true);
+    ask_x = "Troubleshooting";
+}
+
+bool App::SelectGameById(const std::string& id) {
+    for (std::size_t k = 0; k < games.size(); ++k) {
+        if (games[k].id == id && games[k].IsGame()) {
+            selected = static_cast<int>(k);
+            position = static_cast<float>(selected);
+            return true;
+        }
+    }
+    return false;
+}
+
 void App::AskLeftGame(const std::string& said) {
     const Platform::LeftGame left = Platform::LeftInPlace();
     left_home.clear();
@@ -4752,6 +4863,12 @@ Request App::UpdateAsk(const Input& in) {
     if ((ask_x_is_y ? in.y : in.x) && !ask_x.empty()) {
         const Ask what = ask;
         ask = Ask::None;
+        if (what == Ask::LastRun) {
+            if (SelectGameById(last_run_id)) {
+                OpenSheet(kCatTrouble, false);
+            }
+            return {};
+        }
         if (what == Ask::StuckFix) {
             std::string where, list;
             int only = 0;
@@ -5128,6 +5245,15 @@ Request App::UpdateAsk(const Input& in) {
     case Ask::OverlaySure:
         game_cfg["overlay"] = "on";
         WriteGameCfg();
+        break;
+    case Ask::LastRun:
+        // (its log, over its Troubleshooting page: B from the log goes back there)
+        if (SelectGameById(last_run_id)) {
+            OpenSheet(kCatTrouble, false);
+            if (mode == Mode::Sheet) {
+                OpenLogViewer(true);
+            }
+        }
         break;
     case Ask::NoCompat:
     case Ask::Told:
