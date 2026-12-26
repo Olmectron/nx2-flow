@@ -362,6 +362,7 @@ line names it (`none`: no kind). Patches don't follow the **Mods** row: each is 
 |---|---|
 | Detailed log | Writes much more to the game loader's log (the file `debug` in the game's folder). For reports. Slower. |
 | View crash log / View last log | Shows `crash.txt` or `log.txt` on the console. Shown when the game has one. |
+| Make a report | Writes `/nx2-flow/reports/<title id>-<date>.txt` for a bug report: the game, its version and main's build id, its `game.cfg` and patches on, the menu's and the game loader's versions, how its last crash ended, and of `crash.txt`, `log.txt` and `layered-log.txt` the lines that say what was started, those that say something went wrong (each kind once) and the last 80. Nothing personal is in it. |
 | Check file | Checks the NUP file: that it is all there and what it holds. |
 | Advanced | (Game loader) Opens the advanced options, after a warning. |
 | Graphics memory | (LayeredFS) The game's own, or a number of MB forced. |

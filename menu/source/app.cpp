@@ -24,6 +24,7 @@
 #include "covers.h"
 #include "media.h"
 #include "platform.h"
+#include "report.h"
 #include "transfer.h"
 
 namespace Flow {
@@ -49,6 +50,7 @@ constexpr int kSheetCoverNow = 161;   // (its cover: what there is)
 constexpr int kSheetCoverCode = 162;  // (GameTDB's code for it, in covers/ids.txt)
 constexpr int kSheetCoverGet = 163;   // (its cover downloaded, if it has none)
 constexpr int kSheetCoverForce = 164; // (its cover downloaded again)
+constexpr int kSheetReport = 166;     // (a report for a bug report written: report.h)
 // The categories of a game's options, in their order: how it starts first.
 // Performance and Overlay are the game loader's: listed only for a game it starts.
 enum SheetCat { kCatStart, kCatPerf, kCatOverlay, kCatMods, kCatSaves, kCatTrouble, kCatLibrary, kCatCovers, kCatCount };
@@ -326,7 +328,7 @@ constexpr int kSheetGpu = 152;      // (graphics memory, main.npdm's word 0x10: 
 constexpr int kSheetIds[] = {kSheetLog, kSheetModsOn, kSheetMods, kSheetHooks, kSheetSaves, kSheetStart, kSheetDonor, kSheetSelf, kSheetWhole,
                              kSheetAdvanced, kSheetViewLog, kSheetPlace, kSheetGo, kSheetSdSaves, kSheetStandin, kSheetGpu, kSheetLanguage,
                              kSheetDlc, kSheetPerfReset, kSheetOverlay, kSheetCheck, kSheetNoPatches, kSheetName, kSheetCoverNow,
-                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce};
+                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce, kSheetReport};
 constexpr bool SheetIdsApart() {
     for (int a : kSheetIds) {
         int same = 0;
@@ -5672,6 +5674,13 @@ std::vector<App::Row> App::SheetRows() {
             {has_crash ? "View crash log" : "View last log", has_crash ? "crash.txt" : "log.txt",
              has_crash && has_log ? "Open crash.txt on screen (press X inside to view log.txt)." : "Open log on screen."});
     }
+    if (!game->id.empty()) {
+        add(kCatTrouble, kSheetReport,
+            {"Make a report", "A",
+             "Writes " + std::string{kReports} + "/" + game->id + "-<date>.txt, to attach to a bug report: the game, its version and "
+             "build id, its settings and patches, the menu's and the game loader's versions, how it ended, and the lines of its last logs "
+             "that tell the most. Nothing personal is in it."});
+    }
     if ((game->form == Game::Form::Nup && !game->Remote()) || NupDup(*game)) {
         add(kCatTrouble, kSheetCheck, {"Check file", "A", "Reads the whole NUP file and says whether it is complete and how it is packed."});
     }
@@ -6093,6 +6102,22 @@ void App::ChangeSheet(int row, int dir, bool press) {
     case kSheetCheck:
         if (press) {
             BeginHealthCheck();
+        }
+        break;
+    case kSheetReport:
+        if (press) {
+            if (const Game* g = Selected()) {
+                std::string why;
+                const std::string path = WriteGameReport(*g, StartsLayered(*g) ? "LayeredFS (kaiHEN)" : "the game loader", why);
+                if (path.empty()) {
+                    Notice(why, true);
+                } else {
+                    PutQuestion(Ask::Told, "Report written",
+                                "It is " + path + " on the SD card. Attach it to the bug report as it is: it holds the game's settings "
+                                "and the lines of its logs that tell the most, and nothing personal.",
+                                "OK", "Back", false);
+                }
+            }
         }
         break;
     case kSheetPlace:
