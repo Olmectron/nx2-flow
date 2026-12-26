@@ -361,6 +361,7 @@ line names it (`none`: no kind). Patches don't follow the **Mods** row: each is 
 | Row | What it does |
 |---|---|
 | Detailed log | Writes much more to the game loader's log (the file `debug` in the game's folder). For reports. Slower. |
+| Recommended settings | Shown for a game with settings known to help it (the menu's own list, and `/nx2-flow/recommended.txt`): what they are, why and who found it. **A** asks, then sets them in `game.cfg`. *N to set* or *All set*. |
 | View crash log / View last log | Shows `crash.txt` or `log.txt` on the console. Shown when the game has one. |
 | Check file | Checks the NUP file: that it is all there and what it holds. |
 | Advanced | (Game loader) Opens the advanced options, after a warning. |

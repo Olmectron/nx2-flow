@@ -19,6 +19,7 @@
 #include "diagnostics.h"
 #include "extract.h"
 #include "library.h"
+#include "recommended.h"
 #include "nup_health.h"
 #include "parts.h"
 #include "platform.h"
@@ -136,7 +137,7 @@ private:
                      Enlarge, UseLoaderSaves, DeleteDups, DeleteMarked, DeleteMarkedSure, Bits, BitsSure, Services, Dump, Exit, ProgressOff, LeftGame,
                      DeleteFile, DeleteFileSure, Cut, Join, UsbSpeed, OverlaySure,
                      RestoreBackup, DeleteBackup, RestoreAside, NoCompat, StandInOn, StandInOff, DeleteNro, UngroupFolder,
-                     HostSure, OldSaves, UseLayeredSaves, StuckFix, StuckSure };
+                     HostSure, OldSaves, UseLayeredSaves, StuckFix, StuckSure, Recommended };
 
     struct Row {
         std::string label;
@@ -672,6 +673,7 @@ private:
     std::vector<std::string> build_ids;      // (the game's modules', when its exefs/ is on the card)
     int advanced_cursor{};
     Settings game_cfg;
+    std::vector<Recommended> recommended;  // (the settings known to help a game: recommended.h)
     std::vector<std::string> mod_sets;
     std::vector<std::string> save_slots; // "default" first.
     int saves_cursor{};

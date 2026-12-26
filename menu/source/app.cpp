@@ -24,6 +24,7 @@
 #include "covers.h"
 #include "media.h"
 #include "platform.h"
+#include "recommended.h"
 #include "transfer.h"
 
 namespace Flow {
@@ -49,6 +50,7 @@ constexpr int kSheetCoverNow = 161;   // (its cover: what there is)
 constexpr int kSheetCoverCode = 162;  // (GameTDB's code for it, in covers/ids.txt)
 constexpr int kSheetCoverGet = 163;   // (its cover downloaded, if it has none)
 constexpr int kSheetCoverForce = 164; // (its cover downloaded again)
+constexpr int kSheetRecommended = 167; // (the settings known to help this game set: recommended.h)
 // The categories of a game's options, in their order: how it starts first.
 // Performance and Overlay are the game loader's: listed only for a game it starts.
 enum SheetCat { kCatStart, kCatPerf, kCatOverlay, kCatMods, kCatSaves, kCatTrouble, kCatLibrary, kCatCovers, kCatCount };
@@ -326,7 +328,7 @@ constexpr int kSheetGpu = 152;      // (graphics memory, main.npdm's word 0x10: 
 constexpr int kSheetIds[] = {kSheetLog, kSheetModsOn, kSheetMods, kSheetHooks, kSheetSaves, kSheetStart, kSheetDonor, kSheetSelf, kSheetWhole,
                              kSheetAdvanced, kSheetViewLog, kSheetPlace, kSheetGo, kSheetSdSaves, kSheetStandin, kSheetGpu, kSheetLanguage,
                              kSheetDlc, kSheetPerfReset, kSheetOverlay, kSheetCheck, kSheetNoPatches, kSheetName, kSheetCoverNow,
-                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce};
+                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce, kSheetRecommended};
 constexpr bool SheetIdsApart() {
     for (int a : kSheetIds) {
         int same = 0;
@@ -5129,6 +5131,18 @@ Request App::UpdateAsk(const Input& in) {
         game_cfg["overlay"] = "on";
         WriteGameCfg();
         break;
+    case Ask::Recommended:
+        if (const Game* game = Selected()) {
+            if (const Recommended* r = RecommendedFor(recommended, game->id, game->version)) {
+                for (const auto& [key, value] : r->set) {
+                    game_cfg[key] = value;  // (an empty value: the key taken away, WriteSettings leaves it out)
+                }
+                if (WriteGameCfg()) {
+                    Notice("Recommended settings set");
+                }
+            }
+        }
+        break;
     case Ask::NoCompat:
     case Ask::Told:
     case Ask::BitsSure:
@@ -5153,6 +5167,7 @@ void App::OpenSheet(int cat, bool on_start) {
     }
     sheet_back = mode == Mode::Zoom ? Mode::Zoom : mode == Mode::Launch ? Mode::Launch : Mode::Shelf;
     game_cfg = ReadSettings(game->Folder() + "/game.cfg");
+    recommended = RecommendedList();  // (read once as the options open: the rows are made at every frame)
     mod_sets = ModSets(*game);
     {  // (the mods checked in their own order, which says whose file is used when two have it, then the others by name)
         std::vector<std::string> in_order;
@@ -5663,6 +5678,19 @@ std::vector<App::Row> App::SheetRows() {
     }
 
     // ---- Troubleshooting
+    if (const Recommended* r = RecommendedFor(recommended, game->id, game->version)) {
+        int unset = 0;
+        std::string list;
+        for (const auto& [key, value] : r->set) {
+            unset += Value(game_cfg, key.c_str()) != value;
+            list += (list.empty() ? "" : ", ") + key + "=" + (value.empty() ? std::string{"(default)"} : value);
+        }
+        add(kCatTrouble, kSheetRecommended,
+            {"Recommended settings", unset ? std::to_string(unset) + " to set" : std::string{"All set"},
+             "Known to help this game: " + list + ". " + r->why + (r->source.empty() ? "" : " (Found by: " + r->source + ")") +
+                 (r->from_card ? " From " + std::string{kRecommendedFile} + "." : ""),
+             false});
+    }
     add(kCatTrouble, kSheetLog,
         {"Detailed log", Exists(folder + "/debug") ? "On" : "Off", "Logs every system call for troubleshooting. Slows down loading.", true});
     const bool has_crash = Exists(folder + "/crash.txt");
@@ -6083,6 +6111,22 @@ void App::ChangeSheet(int row, int dir, bool press) {
                         "Incorrect values can prevent games from starting. Press X in Advanced options to reset any setting to its "
                         "default.",
                         "Continue", "Back", true);
+        }
+        break;
+    case kSheetRecommended:
+        if (press) {
+            if (const Recommended* r = RecommendedFor(recommended, game->id, game->version)) {
+                std::string list;
+                for (const auto& [key, value] : r->set) {
+                    const std::string now = Value(game_cfg, key.c_str());
+                    list += (list.empty() ? "" : ", ") + key + "=" + (value.empty() ? std::string{"(default)"} : value) +
+                            (now == value ? " (already)" : now.empty() ? "" : " (now " + now + ")");
+                }
+                PutQuestion(Ask::Recommended, "Recommended settings",
+                            "Sets " + list + " in " + folder + "/game.cfg. " + r->why +
+                                " Each can be set back here, or by deleting its line from game.cfg.",
+                            "Set them", "Back", false);
+            }
         }
         break;
     case kSheetViewLog:
