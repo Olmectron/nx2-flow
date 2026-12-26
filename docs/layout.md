@@ -47,7 +47,10 @@ On a Switch 1 the menu is called nxflow, and both programs go in `/switch/nxflow
                                      directly here or one subfolder deep as <mod>/<build_id>.ips[32]). The menu turns a folder off
                                      by renaming its files <build_id>.ips[32].off (the loader and kaiHEN take only names that end
                                      in .ips or .ips32); an optional <mod>/group.txt names its kind ("none": no kind), else its
-                                     name does ("fps": frame rate; 720p, 1080p, 1440p, 4k: resolution): one of a kind on at a time
+                                     name does ("fps": frame rate; 720p, 1080p, 1440p, 4k: resolution): one of a kind on at a time.
+                                     A <name>.pchtxt (IPSwitch's text form) here is made into <build_id>.ips[32] beside it by the
+                                     menu, when the game's options open and as it starts: again only when the .pchtxt is newer;
+                                     off stays off (written as .off). Only its @enabled patches; @stop ends it
     game.cfg                         the game's settings, lines of key=value
     debug                            an empty file: the detailed log is on
     nvnnative                        an empty file: the game's calls to the graphics driver are not counted by the loader
