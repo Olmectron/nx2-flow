@@ -697,8 +697,8 @@ static int module_load_nso(unsigned k, const char *name, u8 *nso, u64 nso_size, 
     if (patches_dir && bid_hex[0]) {
         nx2_patches_module(build_id);
         const Nx2IpsSegment segs[3] = {
-            {mem[0], size[0]},
-            {mem[1], size[1]},
+            {mem[0], mem[1] > mem[0] ? mem[1] - mem[0] : size[0]},
+            {mem[1], mem[2] > mem[1] ? mem[2] - mem[1] : size[1]},
             {mem[2], size[2]},
         };
         const IpsLogCtx ctx = {name, bid_hex};
