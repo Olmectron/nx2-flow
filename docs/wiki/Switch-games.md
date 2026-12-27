@@ -84,6 +84,24 @@ only does it while a charger is connected. To have the docked picture too, set *
 
 It was called *Handheld boost* before 0.8.0. It is the same option, and what you had chosen is kept.
 
+### Experimental duplicate GPU registration recovery
+
+If a Switch game using the loader repeatedly crashes after loading new battles or scenes, and its log shows both translated
+GPU CreateGpuMemory calls refused with result `0x200f3` for a range already registered, there is an opt-in test:
+in the game's options, open **Troubleshooting > GPU compatibility fix**, set it to **On**, and restart the game.
+Set it to **Off** and restart to return to the original GPU translation. No files need to be created by hand.
+This does not change graphics memory limits or game saves.
+
+The setting is saved in the game's `game.cfg` as `gpu_shared=on` or `gpu_shared=off`. The old test build's
+`gpu_shared` marker is honored only when the setting is absent or empty; choosing Off overrides the marker.
+
+The option is experimental and does not fix every GPU refusal. It only reuses a known live registration of the exact same
+range on the same worker and device, after verifying the entire mapped range and the existing event. Logical releases are
+reference-counted so the physical release occurs only at the final reference. The `[gpu-share]` lines explain recovered
+duplicates and refusals. If the game freezes, crashes or shows visual corruption, stop and set the option to Off.
+
+It is off by default, including for Super Smash Bros. Ultimate; no other game is automatically opted in.
+
 ## Language
 
 **Game language** tells the game which language the console has, without changing the console's. Set one for all games in

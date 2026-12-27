@@ -539,6 +539,204 @@ static struct {
 } stood[STOOD];
 static u32 stood_count, stood_objects;
 static void put32(u8 *p, u32 v) { p[0] = (u8)v, p[1] = (u8)(v >> 8), p[2] = (u8)(v >> 16), p[3] = (u8)(v >> 24); }
+
+#if defined(__SWITCH2__) && defined(NX2_LOADER)
+/* Experimental and per-title opt-in; ordinary translation unchanged otherwise. */
+#include "gpu_lease.h"
+int nx2_gpu_shared;
+static u32 gpu_lease_lock;
+static u32 gpu_events[64], gpu_event_tags[64];
+static int gpu_event_ready(u32 number) {
+    return number < 64 && gpu_event_tags[number] == number + 1 &&
+           gpu_events[number] && svcWaitSynchronizationSingle(gpu_events[number], 0) == 0;
+}
+/* QueryMemory describes one homogeneous kernel memory-info block, not
+ * necessarily the entire registered allocation. Verify every byte by
+ * walking adjacent blocks with the observed type, attribute and
+ * permission checks. Never alter mappings or permissions. */
+static int gpu_lease_memory_valid(u64 lo,u64 hi,const MemoryInfo *first) {
+    if (lo>hi) return 0;
+    MemoryInfo mi=*first;
+    u64 at=lo;
+    for (u32 blocks=1; blocks<=4096; ++blocks) {
+        if (mi.type!=5 || mi.attr!=0x68 || mi.perm!=3 ||
+            at<mi.addr || at-mi.addr>=mi.size) {
+            nx2_log("[gpu-share] memory rejected at %x: block %x size %x type %x attr %x perm %x\n",
+                    at,mi.addr,mi.size,(u64)mi.type,(u64)mi.attr,(u64)mi.perm);
+            return 0;
+        }
+        u64 remaining=mi.size-(at-mi.addr);
+        if (hi-at<remaining) {
+            if (blocks>1)
+                nx2_log("[gpu-share] exact allocation verified across %u memory blocks\n",(u64)blocks);
+            return 1;
+        }
+        // remaining <= hi-at here, so addition cannot overflow.
+        at+=remaining;
+        u32 pi=0;
+        if (svcQueryMemory(&mi,&pi,at)) {
+            nx2_log("[gpu-share] memory query failed at %x\n",at);
+            return 0;
+        }
+    }
+    nx2_log("[gpu-share] memory block walk limit reached\n");
+    return 0;
+}
+static int gpu_lease_share(u8 *m, const u8 *asked, u32 h, const MemoryInfo *mi) {
+    const u64 lo = rd64(asked + 8), hi = rd64(asked + 16);
+    if (!nx2_gpu_shared) return 0;
+    GpuLease *p = gpu_lease_exact(h,lo,hi,rd32(asked+24),rd32(asked+28));
+    if (!p) return 0;
+    if (!gpu_lease_memory_valid(lo,hi,mi)) return 0;
+    if (!gpu_event_ready(1)) {
+        nx2_log("[gpu-share] lease rejected: creation event not ready\n");
+        return 0;
+    }
+    ++p->refs; p->shared=1;
+    put32(m,0x75); put32(m+4,p->header); put32(m+8,0); put32(m+12,p->id);
+    nx2_log("[gpu-share] exact duplicate shared: session %x id %x [%x,%x], refs %u\n",
+            (u64)h,(u64)p->id,lo,hi,(u64)p->refs);
+    return 1;
+}
+/* Only acknowledge a logical release when the original 104 refusal's event
+ * is already signaled.  Never reset it or send 102 for an intermediate lease.
+ * -1 means preserve refusal; 0 means normal real destroy; 1 means shared ack. */
+static int gpu_lease_release(u8 *m,u32 h,u32 id,u32 event) {
+    if (!nx2_gpu_shared) return 0;
+    GpuLease *p=gpu_lease_find(h,id);
+    if (!p || p->refs<=1) return 0;
+    if (event!=2 || rd32(m+4)!=1 || !gpu_event_ready(event)) {
+        nx2_log("[gpu-share] shared release refused: id %x refs %u event %u\n",(u64)id,(u64)p->refs,(u64)event);
+        return -1;
+    }
+    --p->refs;
+    put32(m+8,0);
+    nx2_log("[gpu-share] logical release: id %x refs %u; no physical destroy\n",(u64)id,(u64)p->refs);
+    return 1;
+}
+/* Bounded history of genuine successful translations, not a resource owner.
+ * The service alone owns the GPU IDs. Never free an ID from history. */
+#define GPU_HISTORY_COUNT 4096u
+typedef struct {
+    u64 lo, hi;
+    u32 session, id, device, retired;
+} GpuHistory;
+static GpuHistory gpu_history[GPU_HISTORY_COUNT];
+static u32 gpu_history_lock, gpu_history_next, gpu_history_created, gpu_history_destroyed, gpu_history_unknown;
+static void gpu_history_create(u32 session, u32 id, u32 device, u64 lo, u64 hi) {
+    nx2_spin_lock(&gpu_history_lock);
+    gpu_history[gpu_history_next++ % GPU_HISTORY_COUNT] = (GpuHistory){lo, hi, session, id, device, 0};
+    gpu_history_created++;
+    nx2_spin_unlock(&gpu_history_lock);
+}
+static void gpu_history_destroy(u32 session, u32 id) {
+    nx2_spin_lock(&gpu_history_lock);
+    gpu_history_destroyed++;
+    u32 count = gpu_history_created < GPU_HISTORY_COUNT ? gpu_history_created : GPU_HISTORY_COUNT;
+    int found = 0;
+    for (u32 i = 0; i < count; i++) {
+        GpuHistory *p = &gpu_history[(gpu_history_next - 1 - i) % GPU_HISTORY_COUNT];
+        if (p->session == session && p->id == id && !p->retired) {
+            p->retired = 1;  // accepted by service; does not prove completion
+            found = 1;
+            break;
+        }
+    }
+    if (!found) gpu_history_unknown++;
+    nx2_spin_unlock(&gpu_history_lock);
+}
+static void gpu_history_report(u64 lo, u64 hi) {
+    GpuHistory recent[6];
+    u32 n = 0, active = 0, retired = 0, created, destroyed, unknown;
+    nx2_spin_lock(&gpu_history_lock);
+    created = gpu_history_created; destroyed = gpu_history_destroyed; unknown = gpu_history_unknown;
+    u32 count = created < GPU_HISTORY_COUNT ? created : GPU_HISTORY_COUNT;
+    for (u32 i = 0; i < count; i++) {
+        const GpuHistory *p = &gpu_history[(gpu_history_next - 1 - i) % GPU_HISTORY_COUNT];
+        if (p->lo > hi || p->hi < lo) continue;
+        if (p->retired) retired++; else active++;
+        if (n < 6) recent[n++] = *p;
+    }
+    nx2_spin_unlock(&gpu_history_lock);
+    nx2_log("[gpu-share] history: creates %u, accepted destroys %u, unmatched destroys %u; overlapping not retired %u, retired %u (last %u creates)\n",
+            (u64)created, (u64)destroyed, (u64)unknown, (u64)active, (u64)retired, (u64)count);
+    for (u32 i = 0; i < n; i++)
+        nx2_log("[gpu-share] overlap: session %x id %x device %x range [%x,%x], %s\n",
+                (u64)recent[i].session, (u64)recent[i].id, (u64)recent[i].device,
+                recent[i].lo, recent[i].hi, recent[i].retired ? "destroy accepted" : "no recorded destroy");
+}
+/* Retry exact observed refusal. With opt-in, an exact tracked duplicate may
+ * reuse the genuine ID; no kernel memory attribute or event is manipulated. */
+// Keep the original two translations for titles which do not opt in.
+static int gpu_create_legacy(u8 *m, const u8 *asked, u32 h, int tell) {
+    int given = 0;
+    for (int way = 0; way < 2 && !given; way++) {
+        for (u32 k = 0; k < 0x20; k++) m[k] = asked[k];
+        put32(m, 0x75);
+        m[0x18] = m[0x19] = m[0x1A] = m[0x1B] = 0;
+        const u32 device = way ? 0 : asked[0x18];
+        put32(m + 0x1C, device);
+        const u32 rc2 = svcSendSyncRequest(h);
+        const u32 res = rc2 ? rc2 : rd32(m + 8);
+        given = !rc2 && rd32(m) == 0x75 && !res;
+        if (given && tell)
+            nx2_log("[gpu]   asked again as 101 (CreateGpuMemory), its byte %x: granted, the memory's number %x\n",
+                    (u64)device, (u64)rd32(m + 12));
+        else if (!given && tell)
+            nx2_log("[gpu]   asked again as 101 (CreateGpuMemory), its byte %x: %x\n", (u64)device, (u64)res);
+    }
+    return given;
+}
+static int gpu_create_retry(u8 *m, const u8 *asked, u32 h, int tell) {
+    const u64 lo = rd64(asked + 8), hi = rd64(asked + 16);
+    const u32 delays[] = {0, 2000000, 10000000, 40000000};
+    for (u32 round = 0; round < 4; round++) {
+        if (round) svcSleepThread(delays[round]);
+        int retryable = 1;
+        for (int way = 0; way < 2; way++) {
+            const u32 device = way ? 0 : asked[0x18];
+            for (u32 k = 0; k < 0x20; k++) m[k] = asked[k];
+            put32(m, 0x75);
+            m[0x18] = m[0x19] = m[0x1A] = m[0x1B] = 0;
+            put32(m + 0x1C, device);
+            const u32 rc = svcSendSyncRequest(h), type = rd32(m), res = rc ? rc : rd32(m + 8);
+            const int given = !rc && type == 0x75 && !res;
+            if (tell || round)
+                nx2_log("[gpu-share] 101 round %u device %x: kernel %x type %x result %x%s\n",
+                        (u64)round, (u64)device, (u64)rc, (u64)type, (u64)res, given ? ", granted" : "");
+            if (given) {
+                gpu_history_create(h, rd32(m + 12), device, lo, hi);
+                if (nx2_gpu_shared) gpu_lease_note(h,rd32(m+12),lo,hi,rd32(asked+24),device,rd32(asked+28),rd32(m+4));
+                if (round) nx2_log("[gpu-share] RECOVERED range [%x,%x] id %x after round %u\n", lo, hi, (u64)rd32(m + 12), (u64)round);
+                return 1;
+            }
+            if (rc || type != 0x75 || res != 0x200F3) retryable = 0;
+        }
+        if (!round) {
+            MemoryInfo mi = {0};
+            u32 pi = 0;
+            u64 total = 0, used = 0;
+            const u32 query = svcQueryMemory(&mi, &pi, lo);
+            svcGetInfo(&total, 31, CUR_PROCESS_HANDLE, 0);
+            svcGetInfo(&used, 32, CUR_PROCESS_HANDLE, 0);
+            nx2_log("[gpu-share] initial 101 pair failed range [%x,%x], event %u; attr %x type %x perm %x; remote %u/%u KB; retryable %u\n",
+                    lo, hi, (u64)rd32(asked + 0x1c), (u64)mi.attr, (u64)mi.type, (u64)mi.perm, used >> 10, total >> 10, (u64)retryable);
+            gpu_history_report(lo, hi);
+            if (retryable && !query && gpu_lease_share(m, asked, h, &mi)) return 1;
+            if (retryable && query && nx2_gpu_shared) nx2_log("[gpu-share] first memory query failed: %x\n",(u64)query);
+        } else if (retryable && nx2_gpu_shared) {
+            // The refusal event or region state can become ready while the
+            // original bounded retry runs. Revalidate from scratch.
+            MemoryInfo mi={0};
+            u32 pi=0;
+            if (!svcQueryMemory(&mi,&pi,lo) && gpu_lease_share(m,asked,h,&mi)) return 1;
+        }
+        if (!retryable) break;
+    }
+    nx2_log("[gpu-share] FAILED range [%x,%x]; returning original service refusal\n", lo, hi);
+    return 0;
+}
+#endif
 static int starts(const char *n, const char *with) {
     for (; *with; n++, with++)
         if (*n != *with) return 0;
@@ -1111,7 +1309,30 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
 #endif
     Nx2LdnReq ldn_req = {0};
     if (!forced) nx2_ldn_before(m, who, &ldn_req);
+#if defined(__SWITCH2__) && defined(NX2_LOADER)
+    const int native_gpu = nx2_gpu_shared && nx2_compat && (type==0x75 || type==0x76);
+    const int lease_locked = nx2_gpu_shared && (gpu_103 || gpu_104 || gpu_event || native_gpu);
+    if (lease_locked) nx2_spin_lock(&gpu_lease_lock);
+    const u32 native_id = native_gpu && type==0x76 ? rd32(m+8) : 0;
+    const int native_worker = native_gpu && h==gpu_lease_worker && gpu_lease_worker;
+    GpuLease *native_lease = native_worker && type==0x76 ? gpu_lease_find(h,native_id) : 0;
+    const int native_block = native_lease && native_lease->refs>1;
+    if (native_worker) gpu_lease_disable(5); // unknown direct API path: no new aliases
+    if (native_block) {
+        put32(m,0x76); put32(m+4,1); put32(m+8,0x200f3);
+        nx2_log("[gpu-share] direct 102 blocked for shared id %x\n",(u64)native_id);
+    }
+    u32 rc = forced || native_block ? 0 : svcSendSyncRequest(h);
+    if (native_worker && !native_block && type==0x76 && !rc && rd32(m)==0x76 && !rd32(m+8))
+        gpu_lease_destroyed(h,native_id);
+    if (nx2_gpu_shared && !rc && ((gpu_103 && rd32(m)==0x77) || (gpu_104 && rd32(m)==0x78))
+        && rd32(m+8)!=0x2f3) {
+        gpu_lease_disable(6);
+        if (gpu_104 && !rd32(m+8)) gpu_lease_destroyed(h,rd32(gpu_asked+8));
+    }
+#else
     u32 rc = forced ? 0 : svcSendSyncRequest(h);
+#endif
 #if defined(__SWITCH2__) && defined(NX2_LOADER)
     if (vi2_rates) nx2_log("[vi2] ... answered: %x\n", (u64)(rc ? rc : short_result(m)));
     // (the place of the session closed above is the system's again only once the applet service has seen it closed: until then
@@ -1144,29 +1365,17 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
                 "in a piece at %x of %x bytes; memory for graphics in this program's name: %u MB, %u KB in use\n",
                 at, (u64)rd32(gpu_asked + 16) | (u64)rd32(gpu_asked + 20) << 32, (u64)gpu_asked[0x18], (u64)rd32(gpu_asked + 0x1c), (u64)0x2F3,
                 (u64)mi.type, (u64)mi.attr, (u64)mi.perm, mi.addr, mi.size, there >> 20, held >> 10);
-        int given = 0;
-        for (int way = 0; way < 2 && !given; way++) {
-            for (u32 k = 0; k < 0x20; k++) m[k] = gpu_asked[k];
-            put32(m, 0x75);  // (command 101)
-            m[0x18] = m[0x19] = m[0x1A] = m[0x1B] = 0;
-            put32(m + 0x1C, way ? 0 : gpu_asked[0x18]);
-            const u32 rc2 = svcSendSyncRequest(h);
-            const u32 res = rc2 ? rc2 : rd32(m + 8);
-            given = !rc2 && rd32(m) == 0x75 && !res;
-            if (given && tell)
-                nx2_log("[gpu]   asked again as 101 (CreateGpuMemory), its byte %x: granted, the memory's number %x\n",
-                        (u64)(way ? 0 : gpu_asked[0x18]), (u64)rd32(m + 12));
-            else if (!given && tell)
-                nx2_log("[gpu]   asked again as 101 (CreateGpuMemory), its byte %x: %x\n", (u64)(way ? 0 : gpu_asked[0x18]), (u64)res);
-        }
+        const int given = nx2_gpu_shared ? gpu_create_retry(m, gpu_asked, h, tell) : gpu_create_legacy(m, gpu_asked, h, tell);
         if (given) put32(m, 0x77);
         else
             for (u32 k = 0; k < 0x10; k++) m[k] = refused[k];
     }
-    static u32 gpu_events[64];  // (the handle of each event number, as the GPU session's 12 gave it)
     if (gpu_event && !rc) {
         const u32 e = answer_handle(m);
-        if (e) gpu_events[gpu_event_number & 63] = e;
+        if (e) {
+            gpu_events[gpu_event_number & 63] = e;
+            gpu_event_tags[gpu_event_number & 63] = gpu_event_number + 1;
+        }
     }
     if (gpu_104 && !rc && rd32(m) == 0x78 && rd32(m + 8) == 0x2F3) {
         u8 refused[0x10];
@@ -1174,20 +1383,32 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
         static u32 back_said;
         const int tell = __atomic_fetch_add(&back_said, 1, __ATOMIC_RELAXED) < 8;
         const u32 memory = rd32(gpu_asked + 8), event = rd32(gpu_asked + 12), e = gpu_events[event & 63];
-        const u32 cleared = e ? svcResetSignal(e) : ~0u;  // (0: the refusal had signalled it; otherwise it hadn't)
-        for (u32 k = 0; k < 0x10; k++) m[k] = gpu_asked[k];
-        put32(m, 0x76);  // (command 102)
-        const u32 rc2 = svcSendSyncRequest(h);
-        const u32 res = rc2 ? rc2 : rd32(m + 8);
-        const int given = !rc2 && rd32(m) == 0x76 && !res;
-        if (tell || !given)
-            nx2_log("[gpu] request 104 giving back GPU memory %x (event %u) refused: 2f3. Its event's signal taken away: %x (handle %x). "
-                    "Asked again as 102 (DestroyGpuMemory): %x%s\n", (u64)memory, (u64)event, (u64)cleared, (u64)e, (u64)res,
-                    given ? ", granted" : "");
-        if (given) put32(m, 0x78);
-        else
-            for (u32 k = 0; k < 0x10; k++) m[k] = refused[k];
+        const int released = gpu_lease_release(m,h,memory,event);
+        if (!released) {
+            const u32 cleared = e ? svcResetSignal(e) : ~0u;  // (0: the refusal had signalled it; otherwise it hadn't)
+            for (u32 k = 0; k < 0x10; k++) m[k] = gpu_asked[k];
+            put32(m, 0x76);  // (command 102)
+            const u32 rc2 = svcSendSyncRequest(h);
+            const u32 res = rc2 ? rc2 : rd32(m + 8);
+            const int given = !rc2 && rd32(m) == 0x76 && !res;
+            if (tell || !given)
+                nx2_log("[gpu] request 104 giving back GPU memory %x (event %u) refused: 2f3. Its event's signal taken away: %x (handle %x). "
+                        "Asked again as 102 (DestroyGpuMemory): %x%s\n", (u64)memory, (u64)event, (u64)cleared, (u64)e, (u64)res,
+                        given ? ", granted" : "");
+            if (given) {
+                if (nx2_gpu_shared) {
+                    GpuLease *p=gpu_lease_find(h,memory);
+                    if (p && p->shared && p->refs==1) nx2_log("[gpu-share] real destroy accepted: id %x\n",(u64)memory);
+                    gpu_lease_destroyed(h,memory);
+                }
+                if (nx2_gpu_shared) gpu_history_destroy(h, memory);
+                put32(m, 0x78);
+            }
+            else
+                for (u32 k = 0; k < 0x10; k++) m[k] = refused[k];
+        }
     }
+    if (lease_locked) nx2_spin_unlock(&gpu_lease_lock);
 #endif
     if (forced) {  // (<folder>/refuse: as if sm: had said "not allowed")
         for (u32 k = 0; k < 0x100; k++) m[k] = 0;
@@ -1471,6 +1692,16 @@ int nx2_svc(u64 *r, u32 n) {
     }
     if (n == 0x16) {
         session_forget((u32)r[0]);  // CloseHandle
+#if defined(__SWITCH2__) && defined(NX2_LOADER)
+        if (nx2_gpu_shared) {
+            nx2_spin_lock(&gpu_lease_lock);
+            if ((u32)r[0]==gpu_lease_worker) gpu_lease_disable(7);
+            for (u32 i=0;i<64;i++) if (gpu_events[i]==(u32)r[0]) {
+                gpu_event_tags[i]=0; gpu_events[i]=0;
+            }
+            nx2_spin_unlock(&gpu_lease_lock);
+        }
+#endif
 #if defined(__SWITCH2__) && defined(NX2_LOADER)
         if (applet_sdk_shut && (u32)r[0] == applet_sdk) {  // (closed already, above)
             r[0] = 0;

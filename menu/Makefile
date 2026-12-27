@@ -35,7 +35,7 @@ OUT      := out
 SOURCES  := app covers diagnostics images library nup transfer nup_health extract compat_extract main_switch gpu style sound parts usb_switch pc_switch media plugins standin banner ctr
 # The rules for a NUP file kept in parts are the game loader's own header: one place for both.
 PARTS    := ../loader/runtime
-HEADERS  := $(wildcard source/*.h) $(PARTS)/nupparts.h $(PARTS)/nup_title.h $(PARTS)/lz4b.h $(PARTS)/nup_toc.h
+HEADERS  := $(wildcard source/*.h) $(PARTS)/nupparts.h $(PARTS)/nup_title.h $(PARTS)/lz4b.h $(PARTS)/nup_toc.h $(PARTS)/gpu_shared_config.h
 
 # (movies, Media: FFmpeg's own decoders on the CPU, from the Switch portlibs: built --enable-gpl, GPL-2.0-or-later as this menu)
 FFMPEG   := -lavformat -lavcodec -lswscale -lswresample -lavutil -ldav1d -lbz2 -lz

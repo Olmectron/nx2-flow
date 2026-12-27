@@ -58,11 +58,13 @@ int nx2_ro_ipc(u8 *m, const u8 *q, u32 cmd, const char *module, u64 off) {
     u32 result = ~0u;
     const u8 *a = nx2_ro_kernel ? NULL : answered(m, &result);
     if (cmd == 0) {  // LoadNro(image, size, bss, bss size): where it was put
+        if (!result && a) nx2_late_ro_changed(1, rd8(a));
         const u32 n = result ? __atomic_load_n(&loaded, __ATOMIC_RELAXED) : __atomic_add_fetch(&loaded, 1, __ATOMIC_RELAXED);
         nx2_log("[ro] a module of %x bytes (at %p) loaded for the game, from %s+%x: kernel %x, result %x%s; it is at %x; %u loaded now\n", a2, a1, module, off,
                 (u64)nx2_ro_kernel, (u64)result, result == 0xE16 ? " (REFUSED: kaiHEN maps eight images for a program, this port's and the game's own kept whole among them)" : "",
                 a && !result ? rd8(a) : 0, (u64)n);
     } else if (cmd == 1) {  // UnloadNro(where it is)
+        if (!result && a) nx2_late_ro_changed(0, a1);
         const u32 n = result ? __atomic_load_n(&loaded, __ATOMIC_RELAXED) : __atomic_sub_fetch(&loaded, 1, __ATOMIC_RELAXED);
         nx2_log("[ro] the module at %x unloaded: kernel %x, result %x; %u loaded now\n", a1, (u64)nx2_ro_kernel, (u64)result, (u64)n);
     } else {

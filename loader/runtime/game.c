@@ -33,6 +33,7 @@
 #include "nup_toc.h"   // (the table of contents held to its own size, before anything is read through it)
 #include "nup_title.h"
 #include "keep.h"
+#include "gpu_shared_config.h"
 #include "pace.h"
 #include "xmod.h"      // (a mod's static hooks: the ways out of main's code)
 void nx2_log(const char *fmt, ...);
@@ -2012,6 +2013,17 @@ int nx2_game_open(const char *path) {
         if (exorder) nx2_log("[game] the game's exclusive accesses are given the SDK's ordering (game.cfg exorder%s)\n", ex[0] ? "=on" : ": on for this game");
     }
     if (nx2_compat) {
+#ifdef __SWITCH2__
+        // Read the per-game option before the compatibility modules start. The test build's marker remains a fallback.
+        char shared[16];
+        setting("gpu_shared", shared, sizeof shared);
+        FILE *legacy = shared[0] ? NULL : fopen(nx2_file("gpu_shared"), "rb");
+        nx2_gpu_shared = nx2_gpu_shared_enabled(shared, legacy != NULL);
+        if (legacy) fclose(legacy);
+        if (nx2_gpu_shared)
+            nx2_log("[gpu-share] shared GPU registrations ON (experimental; %s)\n",
+                    shared[0] ? "game.cfg gpu_shared=on" : "<folder>/gpu_shared");
+#endif
         char mb[16];
         setting("compat_memory", mb, sizeof mb);
         compat_block_mb = mb[0] ? (u32)strtoul(mb, NULL, 10) : 0;

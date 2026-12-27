@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "nx2.h"
+#include "late_cache.h"
 
 typedef struct {
     s64 tag;
@@ -207,10 +208,59 @@ static struct {
     const char *name;
     u32 calls;
     u64 *slot;  // the module's own slot that was pointed here, to be given the function itself once its first call is said
+    int is_late;  // dynamic module bindings must never bypass their trampoline
+    Nx2LateCache late;
 } plt[PLT_MAX];
 static u32 plt_count;
 static int plt_on;
 static int plt_budget = 4000;
+
+// Only successful LoadNro/UnloadNro IPC responses advance this generation.
+// The guest SDK remains responsible for not unloading code while executing it.
+static uint64_t late_ro_generation = 1;
+void nx2_late_ro_changed(int loaded, u64 addr) {
+    uint64_t generation = __atomic_add_fetch(&late_ro_generation, 1, __ATOMIC_ACQ_REL);
+    nx2_log("[ro-reload] generation %u: %s module at %x\n", (u64)generation, loaded ? "loaded" : "unloaded", addr);
+}
+
+static void *late_resolve(u32 i) {
+    // Rapid changes are not normally possible while a fighter's code loads;
+    // retry a lookup if a different thread changes the RO module set.
+    for (unsigned attempt = 0; attempt < 8; attempt++) {
+        uint64_t generation;
+        uintptr_t cached = nx2_late_cached(&plt[i].late, &late_ro_generation, &generation);
+        if (cached) return (void *)cached;
+        void *v = nx2_symbol(plt[i].name);
+        if (!v && manual_lookup) {
+            v = manual_lookup_two_args
+                ? (void *)((u64 (*)(const void *, const char *))manual_lookup)(NULL, plt[i].name)
+                : (void *)((u64 (*)(const char *))manual_lookup)(plt[i].name);
+        }
+        if (__atomic_load_n(&late_ro_generation, __ATOMIC_ACQUIRE) != generation) continue;
+#ifdef __SWITCH2__
+        if (v) {
+            MemoryInfo mem = {0}; u32 pi = 0;
+            if (R_FAILED(svcQueryMemory(&mem, &pi, (u64)v)) || !(mem.perm & Perm_X)) {
+                nx2_log("[ro-reload] lookup %s returned non-executable address %x (generation %u)\n",
+                        plt[i].name, (u64)v, (u64)generation);
+                v = NULL;
+            }
+        }
+#endif
+        if (__atomic_load_n(&late_ro_generation, __ATOMIC_ACQUIRE) != generation) continue;
+        if (!v) break;
+        uintptr_t previous = 0;
+        if (!nx2_late_publish(&plt[i].late, &late_ro_generation, generation, (uintptr_t)v, &previous)) continue;
+        if (previous != (uintptr_t)v)
+            nx2_log("[ro-reload] %s: %x -> %x (generation %u)\n",
+                    plt[i].name, (u64)previous, (u64)v, (u64)generation);
+        return v;
+    }
+    nx2_log("[ro-reload] no executable current definition of %s\n", plt[i].name);
+    nx2_crash("the game called a function without a current executable definition (see [ro-reload])");
+    nx2_exit();
+}
+
 
 // <folder>/peek: "module offset [offset ...]", all hex: the 8 bytes at that place of the module, and then, each taken as an
 // address, the 8 bytes that many further on; said at every look of the watcher's, and at every call <folder>/tracein logs. For a
@@ -441,34 +491,17 @@ static void abort_words(const u64 *x) {
     }
 }
 void *nx2_plt_called(u32 i, u64 from, const u64 *frame) {
+    // A late symbol's address is never written directly into the game's GOT:
+    // after an RO change, resolve it using the SDK's current module list.
+    void *call_target = plt[i].is_late ? late_resolve(i) : plt[i].target;
 #ifdef __SWITCH2__  // (the ring is the Switch 2 port's: nvnwatch.c)
     if (nx2_net_on) {
         const u32 at = __atomic_fetch_add(&nx2_nvn_ring_in, 1, __ATOMIC_RELAXED) % NX2_NVN_RING;
         u64 tls;
         __asm__("mrs %0, tpidrro_el0" : "=r"(tls));
-        nx2_nvn_ring[at] = (struct nx2_nvn_mark){.thread = tls, .a = from, .b = (u64)plt[i].target, .r = 0, .call = i, .what = 0xFFFF, .phase = 2};
+        nx2_nvn_ring[at] = (struct nx2_nvn_mark){.thread = tls, .a = from, .b = (u64)call_target, .r = 0, .call = i, .what = 0xFFFF, .phase = 2};
     }
 #endif
-    // A function no module had when the program was put together: looked for again now that it is called. A game whose own code
-    // is a module it loads as it runs has its first module call into that one, and on its console the call is bound at its first
-    // use, among the modules loaded by then (rtld's lazy binding, which asks nn::ro for those it loaded). Bound to the end of the
-    // program from the start, as this was, such a game ended at that call (report, 2026-11-25).
-    if (plt[i].target == (void *)unresolved) {
-        void *v = nx2_symbol(plt[i].name);
-        if (!v && manual_lookup) {
-            v = manual_lookup_two_args
-                ? (void *)((u64 (*)(const void *, const char *))manual_lookup)(NULL, plt[i].name)
-                : (void *)((u64 (*)(const char *))manual_lookup)(plt[i].name);
-        }
-        if (v) {
-            nx2_log("[load] %s, which no module had at the start, is in a module loaded since: bound now" "\n", plt[i].name);
-            plt[i].target = v;
-        } else {
-            nx2_log("[load] the game called %s, which no module defines" "\n", plt[i].name);
-            nx2_crash("the game called a function that none of its modules has (the log's last \"[load]\" line names it)");
-            nx2_exit();
-        }
-    }
     if (nx2_tracein_count && plt_on) {  // (<folder>/tracein: the calls made from chosen stretches of a module's code, every one)
         const char *module = "?";
         u64 off = from;
@@ -553,16 +586,17 @@ void *nx2_plt_called(u32 i, u64 from, const u64 *frame) {
         for (int k = 0; k < 10; k++) peek_regs[k] = frame[35 + k];
         peek_regs_seen++;
     }
-    if (plt_on && plt[i].slot && plt[i].target != (void *)unresolved && !nx2_noplt && !nx2_tracein_count && !nx2_tracebt && !nx2_trace_on && !nx2_slow[0] && !waits
+    if (plt_on && !plt[i].is_late && plt[i].slot && call_target != (void *)unresolved && !nx2_noplt && !nx2_tracein_count && !nx2_tracebt && !nx2_trace_on && !nx2_slow[0] && !waits
 #ifdef __SWITCH2__
         && !nx2_net_on
 #endif
     )
-        __atomic_store_n(plt[i].slot, (u64)plt[i].target, __ATOMIC_RELEASE);
-    return plt[i].target;
+        __atomic_store_n(plt[i].slot, (u64)call_target, __ATOMIC_RELEASE);
+    return call_target;
 }
 static u64 late_slot(const char *name, u64 *slot) {  // (whatever the module and the switches: this one is needed to run, not to log)
     plt[plt_count].target = (void *)unresolved, plt[plt_count].name = name, plt[plt_count].slot = slot;
+    plt[plt_count].is_late = 1;
     return (u64)(nx2_plt_pool + 2 * plt_count++);
 }
 static u64 plt_slot(const Nx2Module *m, const char *name, void *target, u64 *slot) {

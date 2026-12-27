@@ -992,6 +992,46 @@ int main(int argc, char** argv) {
     }
     run.Press(Key('R'), 2, 90);
     run.Shot("01-shelf");
+    if (std::getenv("PREVIEW_GPU_SHARED")) {
+        // Exercise the actual options row on a disposable fake card.
+        const std::string dir = "/nx2-flow/0100f00000002000";
+        const std::string cfg = dir + "/game.cfg";
+        const std::string marker = Flow::OnCard(dir + "/gpu_shared");
+        const auto check = [](bool ok, const char* message) {
+            std::printf("%s: %s\n", ok ? "ok" : "FAILED", message);
+            if (!ok) std::exit(1);
+        };
+        std::filesystem::remove(marker);
+        check(Flow::WriteSettings(cfg, {{"start", "loader"}, {"memory", "4000"}}), "prepare fake game");
+        run.Act("select:0100f00000002000", 60);
+        run.Act("options");
+        run.ToRow("GPU compatibility fix");
+        run.Press(Key('a'), 10);
+        check(Flow::ReadSettings(cfg).at("gpu_shared") == "on", "enable from default Off");
+        check(!std::filesystem::exists(marker), "no marker created");
+        check(Flow::ReadSettings(cfg).at("memory") == "4000", "other setting preserved");
+        run.Shot("gpu-compatibility-on");
+        run.Press(Key('L'), 10);
+        check(Flow::ReadSettings(cfg).at("gpu_shared") == "off", "disable with Left");
+        run.Shot("gpu-compatibility-off");
+
+        // Restart the menu with an old marker, but an explicit Off saved by the user.
+        if (std::FILE* f = std::fopen(marker.c_str(), "wb")) std::fclose(f);
+        check(std::filesystem::exists(marker), "prepare legacy marker");
+        Run reopened;
+        reopened.out = argv[2];
+        reopened.app.Start();
+        reopened.Press({}, 120);
+        reopened.Act("select:0100f00000002000", 60);
+        reopened.Act("options");
+        reopened.ToRow("GPU compatibility fix");
+        reopened.Press(Key('a'), 10);
+        check(Flow::ReadSettings(cfg).at("gpu_shared") == "on", "saved Off overrides legacy marker");
+        reopened.Press(Key('a'), 10);
+        check(Flow::ReadSettings(cfg).at("gpu_shared") == "off", "disable without removing legacy marker");
+        check(std::filesystem::exists(marker), "legacy marker left untouched");
+        return 0;
+    }
     if (std::getenv("PREVIEW_VIEWS")) {
         ViewsManager(run); // (that part alone)
         return 0;

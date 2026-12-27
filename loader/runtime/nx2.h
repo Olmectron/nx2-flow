@@ -130,6 +130,7 @@ void nx2_svc_verbose(int on);  // 1: every call logged (a budget of them)
 void nx2_heap_set(void *base, u64 size);  // the block SetHeapSize hands the game
 // ro.c: the modules a Switch 2 game loads as it runs (nn::ro), through kaiHEN's loader service
 void nx2_ro_start(void);
+void nx2_late_ro_changed(int loaded, u64 addr);
 // hook.c: the code of the mods (.nxh files in the mod set's Code/ folder), mapped and called once, the modules in memory and
 // their relocations done, before any initializer of the game's runs
 void nx2_hooks_install(void);
@@ -211,6 +212,7 @@ extern int nx2_ownapplet;  // the SDK registers with the system itself, as on a 
 extern int nx2_noplt;  // calls between modules go straight to the function, none logged (<folder>/noplt)
 extern int nx2_stackwatch;  // a thread's stack left at each system call, its least said (<folder>/stackwatch)
 extern int nx2_bounce;  // the game's files are read into the port's memory first, then copied (<folder>/bounce)
+extern int nx2_gpu_shared; // per-title experimental duplicate GPU registration
 extern int nx2_nvnlock;  // the watched calls of the game's graphics driver, one at a time (<folder>/nvnlock)
 extern int nx2_hold_from, nx2_hold_to;  // the game's threads of these numbers are never started (<folder>/hold)
 extern int nx2_wide;     // game.cfg cores=wide, the overlay's "More CPU cores": the game's threads also on cores 3 to 5, its main thread alone on core 0 (svc.c)

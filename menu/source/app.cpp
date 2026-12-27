@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 
 #include "compat_extract.h"
+#include "gpu_shared_config.h"
 #include "covers.h"
 #include "media.h"
 #include "platform.h"
@@ -49,6 +50,7 @@ constexpr int kSheetCoverNow = 161;   // (its cover: what there is)
 constexpr int kSheetCoverCode = 162;  // (GameTDB's code for it, in covers/ids.txt)
 constexpr int kSheetCoverGet = 163;   // (its cover downloaded, if it has none)
 constexpr int kSheetCoverForce = 164; // (its cover downloaded again)
+constexpr int kSheetGpuShared = 165; // (experimental duplicate GPU registration recovery)
 // The categories of a game's options, in their order: how it starts first.
 // Performance and Overlay are the game loader's: listed only for a game it starts.
 enum SheetCat { kCatStart, kCatPerf, kCatOverlay, kCatMods, kCatSaves, kCatTrouble, kCatLibrary, kCatCovers, kCatCount };
@@ -326,7 +328,7 @@ constexpr int kSheetGpu = 152;      // (graphics memory, main.npdm's word 0x10: 
 constexpr int kSheetIds[] = {kSheetLog, kSheetModsOn, kSheetMods, kSheetHooks, kSheetSaves, kSheetStart, kSheetDonor, kSheetSelf, kSheetWhole,
                              kSheetAdvanced, kSheetViewLog, kSheetPlace, kSheetGo, kSheetSdSaves, kSheetStandin, kSheetGpu, kSheetLanguage,
                              kSheetDlc, kSheetPerfReset, kSheetOverlay, kSheetCheck, kSheetNoPatches, kSheetName, kSheetCoverNow,
-                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce};
+                             kSheetCoverCode, kSheetCoverGet, kSheetCoverForce, kSheetGpuShared};
 constexpr bool SheetIdsApart() {
     for (int a : kSheetIds) {
         int same = 0;
@@ -2082,6 +2084,19 @@ bool IsSwitch2(const Game& g) {
 bool IsSwitch1(const Game& g) {
     return g.IsGame() && !IsSwitch2(g);
 }
+#ifndef NX2FLOW_SWITCH1
+bool GpuSharedAvailable(const Game& game, const Settings& cfg) {
+    return game.form != Game::Form::Installed && game.form != Game::Form::Plugin && game.kind != 4 &&
+           (!IsSwitch2(game) || Exists(game.Folder() + "/compat")) && Value(cfg, "compat") != "off";
+}
+bool GpuSharedEnabled(const Game& game, const Settings& cfg) {
+    const std::string value = Value(cfg, "gpu_shared");
+    std::FILE* legacy = value.empty() ? std::fopen(OnCard(game.Folder() + "/gpu_shared").c_str(), "rb") : nullptr;
+    const bool enabled = nx2_gpu_shared_enabled(value.c_str(), legacy != nullptr);
+    if (legacy) std::fclose(legacy);
+    return enabled;
+}
+#endif
 } // namespace
 
 void App::LoadViews() {
@@ -5676,6 +5691,15 @@ std::vector<App::Row> App::SheetRows() {
         add(kCatTrouble, kSheetCheck, {"Check file", "A", "Reads the whole NUP file and says whether it is complete and how it is packed."});
     }
     if (!layered) {
+#ifndef NX2FLOW_SWITCH1
+        if (GpuSharedAvailable(*game, game_cfg)) {
+            add(kCatTrouble, kSheetGpuShared,
+                {"GPU compatibility fix", GpuSharedEnabled(*game, game_cfg) ? "On" : "Off",
+                 "Experimental recovery for duplicate GPU registrations that can cause repeated crashes when loading new battles or scenes. "
+                 "Only for Switch games using the compatibility game loader. Takes effect at the next game start."
+                 "\x02" "If the game crashes, freezes or shows broken graphics, set this back to Off.", true});
+        }
+#endif
         std::string advanced;
         if (const std::string memory = Value(game_cfg, "memory"); !memory.empty()) {
             advanced = memory + " MB RAM";
@@ -5831,6 +5855,18 @@ void App::ChangeSheet(int row, int dir, bool press) {
         WriteGameCfg();
         return;
     }
+#ifndef NX2FLOW_SWITCH1
+    if (row == kSheetGpuShared) {
+        if (StartsLayered(*game) || !GpuSharedAvailable(*game, game_cfg)) {
+            return;
+        }
+        const Settings before = game_cfg;
+        // Keep an explicit Off so it also disables an old test build's marker.
+        game_cfg["gpu_shared"] = GpuSharedEnabled(*game, game_cfg) ? "off" : "on";
+        if (!WriteGameCfg()) game_cfg = before;
+        return;
+    }
+#endif
     if (row == kSheetGpu) {
         constexpr int n = static_cast<int>(sizeof kGpuChoices / sizeof *kGpuChoices);
         const int now = GpuForced(Value(game_cfg, "gpu"));

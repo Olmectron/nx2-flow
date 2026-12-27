@@ -50,6 +50,7 @@ On a Switch 1 the menu is called nxflow, and both programs go in `/switch/nxflow
                                      name does ("fps": frame rate; 720p, 1080p, 1440p, 4k: resolution): one of a kind on at a time
     game.cfg                         the game's settings, lines of key=value
     debug                            an empty file: the detailed log is on
+    gpu_shared                       legacy experimental marker, used only if game.cfg has no gpu_shared value
     nvnnative                        an empty file: the game's calls to the graphics driver are not counted by the loader
                                      (the log then has no line of how fast the game runs). For a game that needs it only
     swkbd                            (optional) the inline keyboard of a game run with the compatibility mode, which the loader
@@ -178,6 +179,7 @@ Written by the menu, read by the loader. A key that is absent or empty means the
 | `save` | the slot of saved data to use: the name of a folder under `saves/` | `save/` (the slot "default") |
 | `memory` | MB the game is told of (2048 to 8992). **Advanced** | decided by the loader |
 | `compat_memory` | MB (256 to 4094) kept for the Switch 2's own code for Switch games, its graphics most of all (a Switch game's NSP, game loader). Less leaves more to the game; too little may break its graphics or end it, even long after the start. Up to 3072 it is never more than fits beside the game's memory. Read at the start only | as much as fits, up to 3072 |
+| `gpu_shared` | `on`: experimental duplicate GPU registration recovery (Switch games with the Switch 2 compatibility game loader only); `off`: original GPU translation. **Troubleshooting > GPU compatibility fix**; read at game start. An explicit choice overrides the legacy marker | off, unless the legacy marker exists |
 | `compat_graphics`, `compat_movie`, `compat_audio`, `compat_misc` | 64-bit compatibility control bitmasks (decimal or `0x...` hex) handed to the Switch 2's compatibility modules (`compat1`/`compat2`) at start. By default `compat_movie` sets bit 13 (`0x2000`), restoring Switch 1's 4-buffer `video-frame-count` in `compat2`'s `movie::Decoder` to prevent frame-queue deadlocks; `compat_movie=0` restores `compat2`'s 8-buffer default. **Advanced**, by hand: the menu has no row for them | `0` (`compat_movie`: `0x2000`) |
 | `room` | MB the loader keeps for itself while it opens the game (128 to 2048); what the game turns out not to need of it is given back to the game. **Advanced** | 1024 |
 | `modules` | `whole`: no module is merged with another; `merge`: all that may be are. **Advanced**, by hand: the menu has no row for it | merged only when the game needs the places |
