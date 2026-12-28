@@ -66,12 +66,15 @@ int nx2_game_has_program(u32 index);      // 1 if program `index` is available (
 void nx2_mpa_scan_programs(const char *base_nup_path);  // discover embedded & external sibling sub-program NUPs at startup
 const char *nx2_mpa_program_path(u32 index);            // resolved NUP path for program `index` (or NULL)
 int nx2_mpa_request(u32 target);          // trigger MPA reload into `target` (does not return on main thread)
-void nx2_mpa_check_main(void);            // called at top of nx2_svc when an MPA switch is pending from a worker thread
-extern volatile u32 nx2_mpa_pending;      // 1 when a worker thread requested an MPA switch
-void nx2_svc_mpa_cleanup(void);           // pause game threads, close game IPC sessions, unmap game memory
+void nx2_mpa_check_main(void);            // called on main thread when an MPA switch is pending from a worker thread
+void nx2_mpa_wake_main(u64 main_tid);     // wake main thread from blocking SVCs when a worker requests MPA switch
+extern volatile u32 nx2_mpa_pending;      // 0 idle, 1 claiming, 2 ready for main thread to switch
+extern volatile u32 nx2_mpa_shutting_down;  // 1 during MPA teardown while game threads exit
+void nx2_svc_mpa_cleanup(void);           // stop game threads, close game IPC sessions, unmap game memory
 void nx2_unmap_modules(void);             // unload ldr:ro modules mapped by whole.c / merge.c
 void nx2_ro_unload_all(void);             // unload dynamic ldr:ro modules tracked by ro.c
 void nx2_watch_stop(void);                // join and close watcher thread before MPA reload
+void nx2_overlay_stop(void);              // stop and join overlay meters/blend threads before MPA reload
 void nx2_big_reset(void);                 // reset big bump allocator before in-process MPA reload
 void nx2_rom_reset(void);                 // reset rom/save tracking before in-process MPA reload
 void nx2_loader_reset(void);              // reset symbol table/relocation state before in-process MPA reload

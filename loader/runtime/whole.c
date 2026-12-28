@@ -413,6 +413,9 @@ int nx2_map_modules(void) {
 }
 
 void nx2_unmap_modules(void) {
+    free(xmod_pending);
+    xmod_pending = NULL;
+    xmod_pending_count = 0;
 #ifdef __SWITCH2__
     if (ro_open()) return;
     for (unsigned k = whole_mapped_count; k-- > 0;) {

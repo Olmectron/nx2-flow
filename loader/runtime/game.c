@@ -1978,11 +1978,14 @@ static int nup_peek_info(const char *path, u64 *out_title, u8 *out_kind, int *ou
 }
 
 static void mpa_try_register_external(u32 idx, const char *candidate, const char *how, int strict_idx) {
-    if (idx < 1 || idx >= MPA_MAX_PROGRAMS || mpa_programs[idx].mode) return;
+    const u32 base_idx = (u32)(mpa_base_title & 0xFF);
+    if (idx < 1 || idx >= MPA_MAX_PROGRAMS || idx == base_idx || mpa_programs[idx].mode) return;
     u64 tid = 0;
     u8 kind = 0;
     int has_exefs = 0;
     if (!nup_peek_info(candidate, &tid, &kind, &has_exefs) || !has_exefs || kind > 1) return;
+    if (mpa_base_title && (tid == mpa_base_title || (tid & ~0x800ull) == (mpa_base_title & ~0x800ull))) return;
+    if (base_idx && tid && (u32)(tid & 0xFF) == base_idx) return;
     const u64 base_hi = mpa_base_title & ~0x8FFull;
     if (base_hi && tid && (tid & ~0x8FFull) != base_hi) return;
     if (strict_idx && (u32)(tid & 0xFF) != idx) return;
@@ -2001,17 +2004,20 @@ void nx2_mpa_scan_programs(const char *base_path) {
     mpa_base_startup_user_account = nx2_game_startup_user_account;
     if (!base_path || !*base_path) return;
 
+    const u32 base_idx = (u32)(mpa_base_title & 0xFF);
     mpa_programs[0].mode = 1;
     snprintf(mpa_programs[0].path, sizeof mpa_programs[0].path, "%s", base_path);
 
-    // 1. Embedded sub-programs inside the opened NUP container (kind 5, kind 3, or extra kind 0 with program index > 0).
+    // 1. Embedded sub-programs inside the opened NUP container (kind 5, kind 3, or extra kind 0 with a distinct program index > 0).
     if (nup.toc) {
         const u64 base_hi = mpa_base_title & ~0x8FFull;
         for (u32 k = 0; k < nup.npackages; k++) {
             const Package p = nup_package(k);
             if (p.exefs == NONE || nup_find(p.exefs, "main") < 0) continue;
+            // Never register the base program itself (e.g. a single-program Switch 2 Edition whose Title ID ends in 01..0F).
+            if (mpa_base_title && (p.title == mpa_base_title || (p.title & ~0x800ull) == (mpa_base_title & ~0x800ull))) continue;
             const u32 idx = (u32)(p.title & 0xFF);
-            if (idx < 1 || idx >= MPA_MAX_PROGRAMS || mpa_programs[idx].mode) continue;
+            if (idx < 1 || idx >= MPA_MAX_PROGRAMS || idx == base_idx || mpa_programs[idx].mode) continue;
             const int same_fam = !base_hi || (p.title & ~0x8FFull) == base_hi;
             const int is_sub = p.kind == 5 || (p.kind == 3 && same_fam) || (p.kind == 0 && base_hi && same_fam);
             if (!is_sub) continue;
@@ -2072,7 +2078,8 @@ void nx2_mpa_scan_programs(const char *base_path) {
                 if (!nup_peek_info(cand, &tid, &kind, &has_exefs) || !has_exefs || kind > 1) continue;
                 const u64 base_hi = mpa_base_title & ~0x8FFull;
                 const u32 idx = (u32)(tid & 0xFF);
-                if (base_hi && (tid & ~0x8FFull) == base_hi && idx >= 1 && idx < MPA_MAX_PROGRAMS && !mpa_programs[idx].mode) {
+                if (mpa_base_title && (tid == mpa_base_title || (tid & ~0x800ull) == (mpa_base_title & ~0x800ull))) continue;
+                if (base_hi && (tid & ~0x8FFull) == base_hi && idx >= 1 && idx < MPA_MAX_PROGRAMS && idx != base_idx && !mpa_programs[idx].mode) {
                     mpa_programs[idx].mode = 2;
                     snprintf(mpa_programs[idx].path, sizeof mpa_programs[idx].path, "%s", cand);
                     nx2_log("[mpa] program %u available: sibling %s (title=%16x)\n", (u64)idx, cand, tid);
@@ -2133,6 +2140,13 @@ void nx2_game_close(void) {
     nx2_game_mb = 8192, nx2_game_room_mb = 400, nx2_game_apart_mb = 0, nx2_game_fixed_mb = 0, nx2_game_auto_heaps = 0;
     nx2_game_remote_mb = 0, nx2_game_sysres_kb = 0, nx2_game_stack_bytes = 0, nx2_game_cfg_mb = 0;
     nx2_game_startup_user_account = -1, nx2_told_from = 0;
+    extern int nx2_mod_modules;
+    nx2_mod_modules = 0;
+    exefs_there = 0, main_by_mod = 0, main_ways_out = 0;
+    mod_set_count = 0, nx2_mods_codes = 0;
+    exorder = 0;
+    nx2_compat = 0, nx2_compat_block = 0;
+    nx2_compat_graphics = 0, nx2_compat_movie = 0, nx2_compat_audio = 0, nx2_compat_misc = 0;
     nx2_big_reset();
 }
 
@@ -2151,7 +2165,8 @@ int nx2_game_open(const char *path) {
         const Package p = nup_package(k);
         const u64 base_hi = base_title & ~0x8FFull;
         const int same_fam = !base_hi || (p.title & ~0x8FFull) == base_hi;
-        const int extra_kind0_sub = p.kind == 0 && base_count > 0 && base_hi && same_fam && (u32)(p.title & 0xFF) > 0;
+        const int extra_kind0_sub = p.kind == 0 && base_count > 0 && base_hi && same_fam && (u32)(p.title & 0xFF) > 0 &&
+                                    (u32)(p.title & 0xFF) != (u32)(base_title & 0xFF);
         if (p.kind <= 1 && !extra_kind0_sub) {
             if (base_count >= 16) continue;
             u32 at = base_count++;
@@ -2372,7 +2387,7 @@ int nx2_game_open(const char *path) {
         setting("modson", on, sizeof on);
         setting("exefs", e_val, sizeof e_val);
         exefs_all = !strcmp(e_val, "on");
-        if (strcmp(m_val, "off") && strcmp(h_val, "off") && strcmp(e_val, "off")) {
+        if (!nx2_mpa_program && strcmp(m_val, "off") && strcmp(h_val, "off") && strcmp(e_val, "off")) {
             for (char *next = on, *name = ms_val; name && exefs_set_count < NX2_MODS_MAX;) {
                 if (on[0]) {
                     name = next, next = strchr(name, '|');

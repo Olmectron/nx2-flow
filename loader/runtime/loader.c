@@ -1024,6 +1024,7 @@ void nx2_loader_reset(void) {
     __atomic_store_n(&watch_quit, 0, __ATOMIC_RELEASE);
     watcher_up = 0;
     nx2_shown = 0;
+    nx2_mod_modules = 0;
 }
 #endif
 static void watch(void *arg) {

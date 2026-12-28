@@ -229,7 +229,11 @@ static void writer_main(void *arg) {
         const int due = !q && (!looked || armTicksToNs(tick - looked) >= 2000000000ull);
         if (due) looked = tick, mode_said();
         void nx2_overlay_thread(void);  // (nvnwatch.c: the overlay's meters and its panel, on a thread of their own)
+#ifdef NX2_LOADER
+        if (!q && !__atomic_load_n(&nx2_mpa_shutting_down, __ATOMIC_ACQUIRE)) nx2_overlay_thread();
+#else
         if (!q) nx2_overlay_thread();
+#endif
 #endif
 #ifdef NX2_LOADER
         nx2_told_short_flush();

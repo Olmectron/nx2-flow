@@ -13,7 +13,6 @@
 #include "remote.h"
 
 #ifdef NX2_LOADER
-volatile u32 nx2_mpa_pending;
 static u32 mpa_target;
 static u64 mpa_main_tid;
 static jmp_buf mpa_jmp;
@@ -34,19 +33,48 @@ static u32 mpa_chan_count;
 int nx2_mpa_request(u32 target) {
     u64 cur = 0;
     svcGetThreadId(&cur, CUR_THREAD_HANDLE);
-    mpa_target = target;
     if (mpa_main_tid && cur == mpa_main_tid) {
+        u32 expected = 0;
+        if (__atomic_compare_exchange_n(&nx2_mpa_pending, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            mpa_target = target;
+            __atomic_store_n(&nx2_mpa_pending, 0, __ATOMIC_RELEASE);
+        } else {
+            while (__atomic_load_n(&nx2_mpa_pending, __ATOMIC_ACQUIRE) == 1) svcSleepThread(1000000ull);
+            __atomic_store_n(&nx2_mpa_pending, 0, __ATOMIC_RELEASE);
+        }
         longjmp(mpa_jmp, 1);
     }
-    __atomic_store_n(&nx2_mpa_pending, 1, __ATOMIC_RELEASE);
-    nx2_log("[mpa] ExecuteProgram(%u) from worker thread %x: handing off to main thread %x\n", (u64)target, cur, mpa_main_tid);
-    for (;;) svcSleepThread(100000000ull);
+    u32 expected = 0;
+    if (!__atomic_compare_exchange_n(&nx2_mpa_pending, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        while (!__atomic_load_n(&nx2_mpa_shutting_down, __ATOMIC_ACQUIRE)) svcSleepThread(10000000ull);
+        svcExitThread();
+    }
+    mpa_target = target;
+    __atomic_store_n(&nx2_mpa_pending, 2, __ATOMIC_RELEASE);
+    nx2_log("[mpa] ExecuteProgram(%u) from worker thread %x: waking main thread %x\n", (u64)target, cur, mpa_main_tid);
+    const Handle main_h = envGetMainThreadHandle();
+    for (u32 pass = 0; pass < 300; pass++) {
+        if (__atomic_load_n(&nx2_mpa_shutting_down, __ATOMIC_ACQUIRE)) svcExitThread();
+        s32 idx = -1;
+        if (R_SUCCEEDED(svcWaitSynchronization(&idx, &main_h, 1, 0))) {
+            nx2_log("[mpa] main thread %x already exited while switching to program %u: stopping cleanly\n", mpa_main_tid, (u64)target);
+            break;
+        }
+        nx2_mpa_wake_main(mpa_main_tid);
+        svcSleepThread(10000000ull);  // 10 ms
+    }
+    if (__atomic_load_n(&nx2_mpa_shutting_down, __ATOMIC_ACQUIRE)) svcExitThread();
+    nx2_log("[mpa] main thread %x did not pick up ExecuteProgram(%u) within 3000 ms: stopping cleanly\n", mpa_main_tid, (u64)target);
+    nx2_crash("a worker thread requested a multi-program switch (nn::oe::ExecuteProgram), but the main thread did not respond in time");
+    nx2_exit();
 }
 
 void nx2_mpa_check_main(void) {
     u64 cur = 0;
     svcGetThreadId(&cur, CUR_THREAD_HANDLE);
-    if (mpa_main_tid && cur == mpa_main_tid && __atomic_exchange_n(&nx2_mpa_pending, 0, __ATOMIC_ACQ_REL)) {
+    if (!mpa_main_tid || cur != mpa_main_tid) return;
+    u32 expected = 2;
+    if (__atomic_compare_exchange_n(&nx2_mpa_pending, &expected, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
         longjmp(mpa_jmp, 1);
     }
 }
@@ -935,6 +963,7 @@ mpa_reload:
             memcpy((u8 *)armGetTls() + 0x120, mpa_saved_tls, sizeof mpa_saved_tls);
             __asm__ volatile("msr tpidr_el0, %0" :: "r"(mpa_saved_tpidr_el0));
             nx2_watch_stop();
+            nx2_overlay_stop();
             nx2_log("[mpa] in-process switch: program %u -> program %u\n", (u64)nx2_mpa_program, (u64)mpa_target);
             nx2_log_flush();
             mpa_save_user_channel();
@@ -948,9 +977,7 @@ mpa_reload:
             nx2_rom_reset();
             nx2_loader_reset();
             nx2_peek_reset();
-#ifdef __SWITCH2__
             nx2_nvn_watch_reset();
-#endif
             nx2_gl_reset();
             nx2_vam_reset();
             nx2_log("[mpa] re-initializing appletOE in-process...\n");

@@ -42,6 +42,7 @@
     .balign 16
 nx2_own_stacks:
     .space OWN_STACKS << 16
+    .global nx2_own_used
 nx2_own_used:
     .space OWN_STACKS
 
@@ -116,7 +117,7 @@ nx2_svc_entry:
     svc #0x1B
     b .Lmpa_exit_now
 .Lmpa_after_c:
-    cbnz w0, 2f
+    cbnz w0, .Lmpa_handled
     ldr x16, [sp, #160]
     adrp x17, nx2_svc_stubs
     add x17, x17, :lo12:nx2_svc_stubs
@@ -137,7 +138,29 @@ nx2_svc_entry:
     adrp x9, nx2_mpa_shutting_down
     add x9, x9, :lo12:nx2_mpa_shutting_down
     ldar w10, [x9]
-    cbz w10, 3f
+    cbnz w10, .Lmpa_teardown_post
+    // If a worker thread requested an MPA switch while this thread was blocked in the SVC,
+    // catch it on the main thread before returning a spurious cancel/wake result to game code.
+    adrp x9, nx2_mpa_pending
+    add x9, x9, :lo12:nx2_mpa_pending
+    ldar w10, [x9]
+    cmp w10, #2
+    b.ne 3f
+    stp x0, x1, [sp, #0]
+    stp x2, x3, [sp, #16]
+    stp x4, x5, [sp, #32]
+    stp x6, x7, [sp, #48]
+    OWN_STACK nx2_mpa_check_main
+    b 2f
+.Lmpa_handled:
+    adrp x9, nx2_mpa_pending
+    add x9, x9, :lo12:nx2_mpa_pending
+    ldar w10, [x9]
+    cmp w10, #2
+    b.ne 2f
+    OWN_STACK nx2_mpa_check_main
+    b 2f
+.Lmpa_teardown_post:
     // Teardown woke us from a blocking SVC! If we just acquired a mutex in 0x1C (WaitProcessWideKeyAtomic)
     // or 0x1A (ArbitrateLock) (w0 == 0), unlock it via 0x1B so any chained waiters also wake and exit cleanly.
     cbnz w0, .Lmpa_exit_now

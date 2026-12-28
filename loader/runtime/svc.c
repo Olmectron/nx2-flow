@@ -167,14 +167,17 @@ u32 nx2_threads[96];  // the game's threads' handles, in the order they were mad
 
 // Referenced from svc_entry.s in all builds (always 0 for single-program titles and non-loader ports).
 int nx2_mpa_enabled;
+volatile u32 nx2_mpa_pending;
 volatile u32 nx2_mpa_shutting_down;
+void nx2_mpa_check_main(void) __attribute__((weak));
+void nx2_mpa_check_main(void) {}
 #define MPA_WAITS 256
 typedef struct {
     u32 kind;      // 0 = free, 1 = 0x1C WaitProcessWideKeyAtomic, 2 = 0x34 WaitForAddress, 3 = 0x1A ArbitrateLock, 0xFF = reserving
     u32 pad;
     u64 addr1;
     u64 addr2;
-    u64 reserved;
+    u64 tid;
 } Nx2MpaWait;
 _Static_assert(sizeof(Nx2MpaWait) == 32, "Nx2MpaWait size must match lsl #5 in svc_entry.s");
 Nx2MpaWait nx2_mpa_waits[MPA_WAITS];
@@ -222,16 +225,48 @@ static void mpa_thread_del(u32 h) {
     nx2_spin_unlock(&mpa_lock);
 }
 static s64 mpa_wait_enter(u32 kind, u64 a1, u64 a2) {
+    u64 tid = 0;
+    svcGetThreadId(&tid, CUR_THREAD_HANDLE);
     for (u32 k = 0; k < MPA_WAITS; k++) {
         u32 expected = 0;
         if (__atomic_compare_exchange_n(&nx2_mpa_waits[k].kind, &expected, 0xFFu, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
             nx2_mpa_waits[k].addr1 = a1;
             nx2_mpa_waits[k].addr2 = a2;
+            nx2_mpa_waits[k].tid = tid;
             __atomic_store_n(&nx2_mpa_waits[k].kind, kind, __ATOMIC_RELEASE);
             return (s64)k;
         }
     }
     return -1;
+}
+
+void nx2_mpa_wake_main(u64 main_tid) {
+    svcCancelSynchronization(envGetMainThreadHandle());
+    if (!main_tid) return;
+    for (u32 k = 0; k < MPA_WAITS; k++) {
+        const u32 kind = __atomic_load_n(&nx2_mpa_waits[k].kind, __ATOMIC_ACQUIRE);
+        if (!kind || kind == 0xFFu || nx2_mpa_waits[k].tid != main_tid) continue;
+        const u64 a1 = nx2_mpa_waits[k].addr1;
+        const u64 a2 = nx2_mpa_waits[k].addr2;
+        MemoryInfo mi = {0};
+        u32 pi = 0;
+        if (kind == 1) {  // 0x1C WaitProcessWideKeyAtomic(mutex=a1, cv=a2)
+            if (a2 && R_SUCCEEDED(svcQueryMemory(&mi, &pi, a2)) && (mi.type & 0xFFu) != MemType_Unmapped)
+                svcSignalProcessWideKey((void *)a2, -1);
+            if (a1 && R_SUCCEEDED(svcQueryMemory(&mi, &pi, a1)) &&
+                (mi.type & 0xFFu) != MemType_Unmapped && (mi.perm & Perm_Rw) == Perm_Rw &&
+                ((*(const u32 *)a1) & 0x40000000u))
+                svcArbitrateUnlock((void *)a1);
+        } else if (kind == 2) {  // 0x34 WaitForAddress(addr=a1)
+            if (a1 && R_SUCCEEDED(svcQueryMemory(&mi, &pi, a1)) && (mi.type & 0xFFu) != MemType_Unmapped)
+                svcSignalToAddress((void *)a1, SignalType_Signal, 0, -1);
+        } else if (kind == 3) {  // 0x1A ArbitrateLock(mutex=a1, owner=a2)
+            if (a1 && R_SUCCEEDED(svcQueryMemory(&mi, &pi, a1)) &&
+                (mi.type & 0xFFu) != MemType_Unmapped && (mi.perm & Perm_Rw) == Perm_Rw &&
+                ((*(const u32 *)a1) & 0x40000000u))
+                svcArbitrateUnlock((void *)a1);
+        }
+    }
 }
 
 static void mpa_track_u32_add(u32 *arr, u32 cap, u32 h) {
@@ -480,9 +515,10 @@ static void game_callers_said(const u64 *r) {
 // the registration (the host's proxy object is handed over). Everything else is the system's own answer.
 static u32 applet_sdk, applet_host, applet_proxy;
 #define APPLET_ROOT 1u  // the session's own object, as the SDK is told
+static u32 applet_receive;  // the message being sent asks for the system's next message to the program
 static u32 applet_state, applet_event;  // ICommonStateGetter's object, and the handle of its event (a message is waiting)
-static u32 applet_self;                 // ISelfController's object (returned by IApplicationProxy command 1)
 static u32 applet_funcs;                // IApplicationFunctions's object (returned by IApplicationProxy command 20)
+static u32 applet_asked, applet_asked_cmd;  // the object and command the request being sent asks of
 static int applet_message = 1;          // the first message is still to be given (below)
 #ifdef NX2_LOADER
 // The Switch 2's code for Switch games (a game folder with compat) opens a session of appletOE of its own, after the SDK's,
@@ -491,6 +527,7 @@ static int applet_message = 1;          // the first message is still to be give
 // it goes to the host library's), so it is closed then, and the code's session is its own: sent on as it is, not redirected.
 extern int nx2_compat;
 static int applet_sdk_shut;  // the SDK's own session was closed (its handle is still redirected; closing it again: done)
+static u32 applet_self;      // ISelfController's object (returned by IApplicationProxy command 1; tracked under MPA only)
 static u64 mpa_managed_layer;
 static s32 mpa_exit_lock_depth;   // ISelfController::LockExit (cmd 1) / UnlockExit (cmd 2) depth
 static s32 mpa_home_block_all;    // IApplicationFunctions::Begin/EndBlockingHomeButtonShortAndLongPressed (cmds 30/31)
@@ -502,8 +539,39 @@ static s32 mpa_home_block_short;  // IApplicationFunctions::Begin/EndBlockingHom
 #define COMPAT 0
 #endif
 
-// the answer to a request sent on: which object is the state getter, self controller, application functions, and which handle its event
-static void applet_answered(const u8 *m, u32 type, u32 handle, u32 asked_obj, u32 asked_cmd) {
+// the answer to a request sent on: which object is the state getter, application functions, and which handle its event
+static void applet_answered(const u8 *m, u32 handle) {
+    if (applet_asked == applet_proxy && applet_asked_cmd == 0 && !applet_state && m[0x10] == 1) {  // GetCommonStateGetter
+        applet_state = (u32)m[0x30] | (u32)m[0x31] << 8 | (u32)m[0x32] << 16 | (u32)m[0x33] << 24;
+        nx2_log("[applet] the state getter is object %u\n", (u64)applet_state);
+    } else if (applet_asked == applet_proxy && applet_asked_cmd == 20 && !applet_funcs && m[0x10] == 1) {  // GetApplicationFunctions
+        applet_funcs = (u32)m[0x30] | (u32)m[0x31] << 8 | (u32)m[0x32] << 16 | (u32)m[0x33] << 24;
+        nx2_log("[applet] the application functions are object %u\n", (u64)applet_funcs);
+    } else if (applet_state && applet_asked == applet_state && applet_asked_cmd == 0 && handle && !applet_event) {  // GetEventHandle
+        applet_event = handle;
+    }
+    applet_asked = 0, applet_asked_cmd = 0;
+}
+
+#ifdef NX2_LOADER
+static void mpa_applet_before(const u8 *m, u32 type, u32 cmd, u32 *asked_obj, u32 *asked_cmd, int *is_receive) {
+    *asked_obj = 0, *asked_cmd = 0, *is_receive = 0;
+    if (type == 5 || type == 7) return;
+    u64 buf, size;
+    const u8 *d = nx2_ipc_data(m, &buf, &size);
+    const u32 kind = d[0], object = (u32)d[4] | (u32)d[5] << 8 | (u32)d[6] << 16 | (u32)d[7] << 24;
+    if (kind == 2) {
+        if (applet_state && object == applet_state) applet_state = 0;
+        if (applet_self && object == applet_self) applet_self = 0;
+    } else if (kind == 1) {
+        *asked_obj = object;
+        *asked_cmd = cmd;
+        *is_receive = applet_state && object == applet_state && cmd == 1;
+        if (applet_self && object == applet_self && cmd == 41) mpa_managed_layer = 0;  // DestroyManagedDisplayLayer
+    }
+}
+
+static void mpa_applet_answered(const u8 *m, u32 type, u32 handle, u32 asked_obj, u32 asked_cmd) {
     if (type != 4 && type != 6) return;
     u64 b, bs;
     const u8 *d = nx2_ipc_data(m, &b, &bs);
@@ -527,36 +595,38 @@ static void applet_answered(const u8 *m, u32 type, u32 handle, u32 asked_obj, u3
         nx2_log("[applet] the application functions are object %u\n", (u64)applet_funcs);
     } else if (applet_state && asked_obj == applet_state && asked_cmd == 0 && handle && !applet_event) {  // GetEventHandle
         applet_event = handle;
-    }
-#ifdef NX2_LOADER
-    else if (nx2_mpa_enabled && applet_self && asked_obj == applet_self && asked_cmd == 1) {  // ISelfController::LockExit
+    } else if (applet_self && asked_obj == applet_self && asked_cmd == 1) {  // ISelfController::LockExit
         const s32 depth = __atomic_add_fetch(&mpa_exit_lock_depth, 1, __ATOMIC_RELAXED);
         nx2_log("[mpa] ISelfController::LockExit() (depth=%d)\n", (s64)depth);
-    } else if (nx2_mpa_enabled && applet_self && asked_obj == applet_self && asked_cmd == 2) {  // ISelfController::UnlockExit
+    } else if (applet_self && asked_obj == applet_self && asked_cmd == 2) {  // ISelfController::UnlockExit
         const s32 depth = __atomic_sub_fetch(&mpa_exit_lock_depth, 1, __ATOMIC_RELAXED);
         if (depth < 0) __atomic_store_n(&mpa_exit_lock_depth, 0, __ATOMIC_RELAXED);
         nx2_log("[mpa] ISelfController::UnlockExit() (depth=%d)\n", (s64)(depth < 0 ? 0 : depth));
-    } else if (nx2_mpa_enabled && applet_funcs && asked_obj == applet_funcs && asked_cmd == 30) {  // BeginBlockingHomeButtonShortAndLongPressed
+    } else if (applet_funcs && asked_obj == applet_funcs && asked_cmd == 30) {  // BeginBlockingHomeButtonShortAndLongPressed
         __atomic_add_fetch(&mpa_home_block_all, 1, __ATOMIC_RELAXED);
-    } else if (nx2_mpa_enabled && applet_funcs && asked_obj == applet_funcs && asked_cmd == 31) {  // EndBlockingHomeButtonShortAndLongPressed
+    } else if (applet_funcs && asked_obj == applet_funcs && asked_cmd == 31) {  // EndBlockingHomeButtonShortAndLongPressed
         if (__atomic_sub_fetch(&mpa_home_block_all, 1, __ATOMIC_RELAXED) < 0) __atomic_store_n(&mpa_home_block_all, 0, __ATOMIC_RELAXED);
-    } else if (nx2_mpa_enabled && applet_funcs && asked_obj == applet_funcs && asked_cmd == 32) {  // BeginBlockingHomeButton
+    } else if (applet_funcs && asked_obj == applet_funcs && asked_cmd == 32) {  // BeginBlockingHomeButton
         __atomic_add_fetch(&mpa_home_block_short, 1, __ATOMIC_RELAXED);
-    } else if (nx2_mpa_enabled && applet_funcs && asked_obj == applet_funcs && asked_cmd == 33) {  // EndBlockingHomeButton
+    } else if (applet_funcs && asked_obj == applet_funcs && asked_cmd == 33) {  // EndBlockingHomeButton
         if (__atomic_sub_fetch(&mpa_home_block_short, 1, __ATOMIC_RELAXED) < 0) __atomic_store_n(&mpa_home_block_short, 0, __ATOMIC_RELAXED);
-    } else if (nx2_mpa_enabled && applet_self && asked_obj == applet_self && asked_cmd == 40 && is_dom && d + 0x28 <= m + 0x100) {  // CreateManagedDisplayLayer
+    } else if (applet_self && asked_obj == applet_self && asked_cmd == 40 && is_dom && d + 0x28 <= m + 0x100) {  // CreateManagedDisplayLayer
         mpa_managed_layer = (u64)rd32(d + 0x20) | (u64)rd32(d + 0x24) << 32;
         nx2_log("[mpa] recorded managed display layer %x\n", mpa_managed_layer);
     }
-#endif
+    applet_asked = 0, applet_asked_cmd = 0;
 }
+#endif
 
 static void applet_named(u32 sdk_handle) {
     if (nx2_ownapplet) return;  // (the SDK's session is its own)
     Service *p = appletGetServiceSession_Proxy();
     if (!serviceIsActive(p) || !p->object_id) return;
     applet_host = p->session, applet_proxy = p->object_id, applet_sdk = sdk_handle;
-    applet_funcs = 0, applet_state = 0, applet_self = 0, applet_event = 0;
+    applet_funcs = 0, applet_asked = 0, applet_asked_cmd = 0;
+#ifdef NX2_LOADER
+    if (nx2_mpa_enabled) applet_state = 0, applet_self = 0, applet_event = 0;
+#endif
     nx2_preselected_reset(0);
     nx2_log("[applet] the SDK's applet session (%x) goes to the host library's (%x, proxy object %u)\n", (u64)sdk_handle, (u64)applet_host,
             (u64)applet_proxy);
@@ -587,8 +657,7 @@ static void callers_said(void) {
     }
 }
 // 1: answered here. 0: to be sent, to *h
-static int applet_ipc(u8 *m, u32 *h, u32 type, u32 cmd, u32 *asked_obj, u32 *asked_cmd, int *is_receive) {
-    *asked_obj = 0, *asked_cmd = 0, *is_receive = 0;
+static int applet_ipc(u8 *m, u32 *h, u32 type, u32 cmd) {
     *h = applet_host;
     if (type == 5 || type == 7) {  // a control message
         if (cmd != 0) return 0;
@@ -605,19 +674,10 @@ static int applet_ipc(u8 *m, u32 *h, u32 type, u32 cmd, u32 *asked_obj, u32 *ask
         nx2_ipc_answer(m, 0, NULL, 0, 0);
         return 1;
     }
-    if (kind == 2) {
-        if (applet_funcs && object == applet_funcs) applet_funcs = 0;
-        if (applet_state && object == applet_state) applet_state = 0;
-        if (applet_self && object == applet_self) applet_self = 0;
-    }
-    if (kind == 1) {
-        *asked_obj = object;
-        *asked_cmd = cmd;
-        *is_receive = applet_state && object == applet_state && cmd == 1;  // (ReceiveMessage: the system's messages to the program)
-#ifdef NX2_LOADER
-        if (nx2_mpa_enabled && applet_self && object == applet_self && cmd == 41) mpa_managed_layer = 0;  // DestroyManagedDisplayLayer
-#endif
-    }
+    if (kind == 2 && applet_funcs && object == applet_funcs) applet_funcs = 0;
+    applet_asked = (kind == 1 && (cmd == 0 || cmd == 20)) ? object : 0;
+    applet_asked_cmd = cmd;
+    applet_receive = kind == 1 && object == applet_state && cmd == 1;  // (ReceiveMessage: the system's messages to the program)
 #ifdef NX2_LOADER
     // GetDisplayVersion (IApplicationFunctions command 23): return the NUP game's display version rather than the donor title's,
     // so games validating saved data or replays against nn::oe::GetDisplayVersion do not see the donor's version string.
@@ -1221,9 +1281,13 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
         bytes_said("asked", m);
         callers_said();
     }
-    u32 applet_asked_obj = 0, applet_asked_cmd = 0;
+#ifdef NX2_LOADER
+    u32 applet_asked_obj = 0, applet_asked_cmd_mpa = 0;
     int is_applet_receive = 0;
-    if (applet_sdk && h == applet_sdk && applet_ipc(m, &h, type, cmd, &applet_asked_obj, &applet_asked_cmd, &is_applet_receive)) {
+    if (nx2_mpa_enabled && applet_sdk && h == applet_sdk)
+        mpa_applet_before(m, type, cmd, &applet_asked_obj, &applet_asked_cmd_mpa, &is_applet_receive);
+#endif
+    if (applet_sdk && h == applet_sdk && applet_ipc(m, &h, type, cmd)) {
         if (log) nx2_log("[ipc] %s type %u command %d: answered here, from %s+%x\n", who, (u64)type, (s64)(s32)cmd, module, off);
         if (applet_watch) bytes_said("answered here", m);
         r[0] = 0;
@@ -1424,7 +1488,12 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
     if (applet_watch) bytes_said("the system answered", m);
     // (the system's message that the program is to close, 4: the user closed the game. A run that ends after it is not one that
     // ended badly; log.c)
-    if (applet_sdk && (u32)r[0] == applet_sdk && is_applet_receive && !rc) {
+#ifdef NX2_LOADER
+    const int got_applet_receive = nx2_mpa_enabled ? ((u32)r[0] == applet_sdk && is_applet_receive) : (h == applet_sdk && applet_receive);
+    if (applet_sdk && got_applet_receive && !rc) {
+#else
+    if (applet_sdk && h == applet_sdk && applet_receive && !rc) {
+#endif
         const u8 *o = payload(m, "SFCO");
         if (o && !rd32(o + 8) && rd32(o + 16) == 4) {
             nx2_log("[applet] the system tells the game to close\n");
@@ -1536,7 +1605,13 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
             nx2_log("[ipc] sm: the service \"%s\" isn't given: result %x\n", text, (u64)said);
     }
 #ifdef __SWITCH2__
-    if (applet_sdk && (u32)r[0] == applet_sdk && !rc && !result) applet_answered(m, type, got, applet_asked_obj, applet_asked_cmd);
+    if (applet_sdk && (u32)r[0] == applet_sdk && !rc && !result) {
+#ifdef NX2_LOADER
+        if (nx2_mpa_enabled) mpa_applet_answered(m, type, got, applet_asked_obj, applet_asked_cmd_mpa);
+        else
+#endif
+            applet_answered(m, got);
+    }
 #endif
     if (got && !result) {
         if (is_sm && cmd == 1) {
@@ -1619,7 +1694,7 @@ void nx2_wide_switch(int on) { (void)on; }
 #endif
 int nx2_svc(u64 *r, u32 n) {
 #ifdef NX2_LOADER
-    if (__builtin_expect(nx2_mpa_enabled && __atomic_load_n(&nx2_mpa_pending, __ATOMIC_ACQUIRE), 0)) nx2_mpa_check_main();
+    if (__builtin_expect(nx2_mpa_enabled && __atomic_load_n(&nx2_mpa_pending, __ATOMIC_ACQUIRE) == 2, 0)) nx2_mpa_check_main();
 #endif
     if (n == 0xBD) {  // (game.c: an SDK of 2017's place for its threads' stacks, x1 its start and x2 its end: the process's stack region)
         u64 at = 0, size = 0;
@@ -2042,8 +2117,21 @@ int nx2_svc(u64 *r, u32 n) {
         return 1;
     }
 #ifdef NX2_LOADER
+    case 0x0B: {  // SleepThread(ns): chunk long sleeps under MPA so switches and teardown wake promptly
+        if (!nx2_mpa_enabled || (s64)r[0] <= 20000000ll) return 0;
+        s64 rem = (s64)r[0];
+        while (rem > 0) {
+            if (__atomic_load_n(&nx2_mpa_shutting_down, __ATOMIC_ACQUIRE)) break;
+            if (__atomic_load_n(&nx2_mpa_pending, __ATOMIC_ACQUIRE) == 2) nx2_mpa_check_main();
+            const s64 step = rem > 20000000ll ? 20000000ll : rem;
+            svcSleepThread(step);
+            rem -= step;
+        }
+        r[0] = 0;
+        return 1;
+    }
     case 0x14: {  // UnmapSharedMemory(handle, address, size): the controllers' memory no longer read once the game gives it up
-        if (r[1] == nx2_hid_shmem) nx2_hid_shmem = 0;
+        if (r[1] == __atomic_load_n(&nx2_hid_shmem, __ATOMIC_ACQUIRE)) __atomic_store_n(&nx2_hid_shmem, 0, __ATOMIC_RELEASE);
         const u32 rc = svcUnmapSharedMemory((Handle)r[0], (void *)r[1], r[2]);
         if (nx2_mpa_enabled && !rc) mpa_track_shmem_del((u32)r[0], r[1], r[2]);
         r[0] = rc;
@@ -2054,8 +2142,8 @@ int nx2_svc(u64 *r, u32 n) {
         const u32 rc = svcMapSharedMemory((Handle)r[0], (void *)r[1], r[2], (u32)r[3]);
 #ifdef NX2_LOADER
         // (hid's is 0x40000 bytes: the overlay of nvnwatch.c reads the game's controllers there, read only)
-        if (!rc && r[2] == 0x40000 && !nx2_hid_shmem) {
-            nx2_hid_shmem = r[1];
+        if (!rc && r[2] == 0x40000 && !__atomic_load_n(&nx2_hid_shmem, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&nx2_hid_shmem, r[1], __ATOMIC_RELEASE);
             nx2_log("[svc] the controllers' shared memory is at %x (the overlay reads its buttons there)\n", r[1]);
         }
         if (nx2_mpa_enabled && !rc) mpa_track_shmem_add((u32)r[0], r[1], r[2]);
@@ -2371,9 +2459,16 @@ void nx2_svc_mpa_cleanup(void) {
         }
     }
     if (paused) svcSleepThread(5000000ull);  // 5 ms settle
-    for (u32 k = 0; k < MPA_WAITS; k++) nx2_mpa_waits[k].kind = 0, nx2_mpa_waits[k].addr1 = 0, nx2_mpa_waits[k].addr2 = 0;
+    for (u32 k = 0; k < MPA_WAITS; k++) nx2_mpa_waits[k].kind = 0, nx2_mpa_waits[k].addr1 = 0, nx2_mpa_waits[k].addr2 = 0, nx2_mpa_waits[k].tid = 0;
+    // Reclaim any OWN_STACK slots left busy when longjmp or worker svcExitThread exited mid-SVC.
+    {
+        extern u8 nx2_own_used[];
+        for (u32 k = 0; k < 96; k++) __atomic_store_n(&nx2_own_used[k], 0, __ATOMIC_RELEASE);
+    }
 
-    // 2. Unmap SharedMemory mappings BEFORE closing their handles in sessions[].
+    // 2. Clear nx2_hid_shmem BEFORE unmapping SharedMemory (overlay threads were already joined via nx2_overlay_stop),
+    // then unmap SharedMemory mappings BEFORE closing their handles in sessions[].
+    __atomic_store_n(&nx2_hid_shmem, 0, __ATOMIC_RELEASE);
     u32 unmapped_shm = 0;
     for (u32 k = 0; k < MPA_SHMEMS; k++) {
         if (!mpa_shmems[k].size) continue;
@@ -2579,12 +2674,19 @@ void nx2_svc_mpa_cleanup(void) {
     heap_size_called = 0;
     verbose = 0, budget = 1500, bytes_budget = 80;
     refused_service[0] = 0;
+    nx2_sdk_legacy = 0;
+    heap_unclear = 0;
 #ifdef __SWITCH2__
+    for (u32 k = 0; k < 96; k++) wide_core[k] = 0, wide_asked[k] = 0, wide_known[k] = 0;
+    wide_used = 0;
     applet_sdk = 0, applet_host = 0, applet_proxy = 0, applet_state = 0, applet_self = 0, applet_funcs = 0, applet_event = 0;
+    applet_asked = 0, applet_asked_cmd = 0, applet_receive = 0;
     applet_message = 1;
     applet_sdk_shut = 0;
+    mpa_managed_layer = 0, mpa_exit_lock_depth = 0, mpa_home_block_all = 0, mpa_home_block_short = 0;
 #endif
-    nx2_hid_shmem = 0;
+    __atomic_store_n(&nx2_hid_shmem, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&nx2_mpa_pending, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&nx2_mpa_shutting_down, 0, __ATOMIC_RELEASE);
 }
 #endif
