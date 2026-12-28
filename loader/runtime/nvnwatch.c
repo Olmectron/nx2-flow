@@ -194,10 +194,10 @@ static void *get_watched(void *device, const char *name) {
     return (void *)entries[k];
 }
 
+static Loader real_loader;
 static void *loader_watched(const char *name) {
-    static Loader real;
-    if (!real) real = (Loader)nx2_symbol("nvnBootstrapLoader");
-    void *p = real ? real(name) : NULL;
+    if (!real_loader) real_loader = (Loader)nx2_symbol("nvnBootstrapLoader");
+    void *p = real_loader ? real_loader(name) : NULL;
     nx2_log("[nvn] the game's own driver is asked for %s: %p\n", name, (u64)p);
     if (p && !strcmp(name, "nvnDeviceGetProcAddress")) {
         real_get = (GetProc)p;
@@ -2678,6 +2678,50 @@ static u64 swap_interval_watched(void *layer, int interval) {
                                    : wanted ? "; over 60 fps is off (game.cfg over60=on, Over 60 fps), so it stays at 60 at most" : "");
     return extended ? ext_swap_interval(layer, 1, hz) : real_swap_interval(layer, interval);
 }
+
+#ifdef NX2_LOADER
+void nx2_nvn_watch_reset(void) {
+    real_loader = NULL;
+    real_get = NULL;
+    real_set_textures = NULL;
+    real_set_device = NULL;
+    real_set_interval = NULL;
+    real_set_crop = NULL;
+    real_get_vsync = NULL;
+    real_wait_event = NULL;
+    real_op_mode = NULL;
+    real_perf_mode = NULL;
+    real_try_pop = NULL;
+    real_notif_event = NULL;
+    real_holder_init = NULL;
+    real_link = NULL;
+    real_wait_any = NULL;
+    real_timed_wait_any = NULL;
+    real_layer_crop = NULL;
+    real_boost = NULL;
+    real_hdr = NULL;
+    real_swap_interval = NULL;
+    ext_swap_interval = NULL;
+    crop_layer = NULL;
+    fps_device = NULL;
+    fps_wins_count = 0;
+    memset(fps_wins, 0, sizeof fps_wins);
+    fps_queues_count = 0;
+    memset(fps_queues, 0, sizeof fps_queues);
+    fps_queues_lock = 0;
+    memset(crops, 0, sizeof crops);
+    memset(&fps, 0, sizeof fps);
+    memset(force_tex, 0, sizeof force_tex);
+    memset(force_reg, 0, sizeof force_reg);
+    memset(force_mem, 0, sizeof force_mem);
+    memset(force_lists, 0, sizeof force_lists);
+    memset(&force, 0, sizeof force);
+    nogpu = 0;
+    watched_count = 0;
+    memset(watched, 0, sizeof watched);
+    nx2_nvn_ring_in = 0;
+}
+#endif
 
 // (gl2.c asks, for a game whose graphics are its own SDK's)
 void *nx2_nvn_watch(const char *name) {

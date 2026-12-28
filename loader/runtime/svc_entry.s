@@ -62,9 +62,41 @@ nx2_svc_entry:
     stp x17, x18, [sp, #128]
     stp x29, x30, [sp, #144]
     str x16, [sp, #160]
+    mov x9, #-1
+    str x9, [sp, #168]          // r[21]: active MPA wait-tracker slot (-1 = none)
+    // If MPA teardown is in progress, exit this game thread cleanly before touching OWN_STACK or game SVCs
+    // (let 0x1B ArbitrateUnlock run first so any thread waiting on a mutex we hold wakes and exits too).
+    adrp x9, nx2_mpa_shutting_down
+    add x9, x9, :lo12:nx2_mpa_shutting_down
+    ldar w10, [x9]
+    cbz w10, .Lmpa_enter_c
+    cmp w16, #0x1B
+    b.ne .Lmpa_exit_now
+    svc #0x1B
+    b .Lmpa_exit_now
+.Lmpa_enter_c:
     mov x0, sp
     mov w1, w16
     OWN_STACK nx2_svc
+    // Re-check teardown after OWN_STACK has been released (e.g. if teardown began while we were inside nx2_svc).
+    adrp x9, nx2_mpa_shutting_down
+    add x9, x9, :lo12:nx2_mpa_shutting_down
+    ldar w10, [x9]
+    cbz w10, .Lmpa_after_c
+    ldr x11, [sp, #168]
+    tbnz x11, #63, .Lmpa_no_slot_pre
+    adrp x12, nx2_mpa_waits
+    add x12, x12, :lo12:nx2_mpa_waits
+    add x12, x12, x11, lsl #5
+    stlr wzr, [x12]
+.Lmpa_no_slot_pre:
+    ldr x16, [sp, #160]
+    cmp w16, #0x1B
+    b.ne .Lmpa_exit_now
+    ldr x0, [sp, #0]
+    svc #0x1B
+    b .Lmpa_exit_now
+.Lmpa_after_c:
     cbnz w0, 2f
     ldr x16, [sp, #160]
     adrp x17, nx2_svc_stubs
@@ -75,7 +107,35 @@ nx2_svc_entry:
     ldp x4, x5, [sp, #32]
     ldp x6, x7, [sp, #48]
     blr x17
-    b 3f
+    // Clear active MPA wait-tracker slot (if any) without clobbering SVC return values in x0-x7.
+    ldr x11, [sp, #168]
+    tbnz x11, #63, .Lmpa_no_slot_post
+    adrp x12, nx2_mpa_waits
+    add x12, x12, :lo12:nx2_mpa_waits
+    add x12, x12, x11, lsl #5
+    stlr wzr, [x12]
+.Lmpa_no_slot_post:
+    adrp x9, nx2_mpa_shutting_down
+    add x9, x9, :lo12:nx2_mpa_shutting_down
+    ldar w10, [x9]
+    cbz w10, 3f
+    // Teardown woke us from a blocking SVC! If we just acquired a mutex in 0x1C (WaitProcessWideKeyAtomic)
+    // or 0x1A (ArbitrateLock) (w0 == 0), unlock it via 0x1B so any chained waiters also wake and exit cleanly.
+    cbnz w0, .Lmpa_exit_now
+    ldr x16, [sp, #160]
+    cmp w16, #0x1C
+    b.eq .Lmpa_unlock_cv
+    cmp w16, #0x1A
+    b.ne .Lmpa_exit_now
+    ldr x0, [sp, #8]            // orig r[1] = mutex_addr for ArbitrateLock
+    svc #0x1B
+    b .Lmpa_exit_now
+.Lmpa_unlock_cv:
+    ldr x0, [sp, #0]            // orig r[0] = mutex_addr for WaitProcessWideKeyAtomic
+    svc #0x1B
+.Lmpa_exit_now:
+    svc #0x0A                   // svcExitThread()
+    b .Lmpa_exit_now
 2:
     ldp x0, x1, [sp, #0]
     ldp x2, x3, [sp, #16]
