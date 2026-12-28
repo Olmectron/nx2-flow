@@ -35,6 +35,7 @@ import re
 import shutil
 import struct
 import sys
+import tempfile
 import time
 
 NUP_MAGIC = b"NUP\x01"
@@ -53,6 +54,26 @@ CODEC_NAMES = {0: "raw", 1: "zstd", 2: "lz4b"}
 
 def align16(n: int) -> int:
     return (n + 0xF) & ~0xF
+
+
+def paths_refer_to_same_file(a: str, b: str) -> bool:
+    """Return True if a and b refer to the same file (case-insensitive on Windows, symlink-aware)."""
+    try:
+        if os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b):
+            return True
+    except OSError:
+        pass
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def make_temp_output_path(target_path: str) -> str:
+    """Create a unique temporary file alongside target_path so os.replace() is atomic on the same volume."""
+    abs_target = os.path.abspath(target_path)
+    out_dir = os.path.dirname(abs_target) or "."
+    base_name = os.path.basename(abs_target)
+    fd, tmp_path = tempfile.mkstemp(dir=out_dir, prefix=f".{base_name}.", suffix=".tmp")
+    os.close(fd)
+    return tmp_path
 
 
 def find_nup_parts(path: str) -> list[str]:
@@ -384,10 +405,10 @@ def merge_nups(inputs: list[str], output_path: str | None, sub_kind: int, force_
         with NupReader(p) as r:
             parsed = ParsedNup(r)
             tid = parsed.primary_title()
-            entries.append((parsed.program_index(), tid, p, parsed))
+            entries.append((parsed.program_index(), tid, p, parsed, list(r.part_paths)))
 
     entries.sort(key=lambda x: x[0])
-    base_idx, base_tid, base_path, base_parsed = entries[0]
+    base_idx, base_tid, base_path, base_parsed, _ = entries[0]
     if base_idx != 0:
         raise SystemExit(
             f"Error: lowest program index among inputs is {base_idx} (title 0x{base_tid:016x} in {base_path}), expected Program 0."
@@ -405,7 +426,7 @@ def merge_nups(inputs: list[str], output_path: str | None, sub_kind: int, force_
         if is_subprogram_pkg(pkg, base_family)
     }
 
-    for prog_idx, tid, spath, sparsed in subs:
+    for prog_idx, tid, spath, sparsed, _ in subs:
         if prog_idx == 0:
             raise SystemExit(f"Error: {spath} also has program index 0 (title 0x{tid:016x}).")
         if not force_family and (tid & ~0x8FF) != base_family:
@@ -424,26 +445,6 @@ def merge_nups(inputs: list[str], output_path: str | None, sub_kind: int, force_
                     )
                 existing_sub_keys.add(key)
 
-    # Decide target file (in-place vs copy)
-    in_place = output_path is None
-    if in_place:
-        if base_parsed.is_split:
-            raise SystemExit("Error: base NUP is split into FAT32 parts; use -o <output.nup> to create a merged file.")
-        target_path = base_path
-        print(f"Mode: fast in-place append to {target_path}")
-        print("      (existing data is not moved; original header is updated only at the very end)")
-    else:
-        target_path = output_path
-        if os.path.abspath(target_path) == os.path.abspath(base_path):
-            raise SystemExit("Error: -o path equals base input; omit -o for fast in-place mode.")
-        print(f"Mode: copy base NUP ({base_parsed.total_size / (1024**3):.2f} GiB) -> {target_path}")
-        if base_parsed.is_split:
-            with NupReader(base_path) as r, open(target_path, "wb") as dst:
-                r.copy_to(0, base_parsed.total_size, dst)
-        else:
-            shutil.copyfile(base_path, target_path)
-
-    orig_size = os.path.getsize(target_path)
     total_new_dirs = base_parsed.ndirs + sum(s[3].ndirs for s in subs)
     total_new_files = base_parsed.nfiles + sum(s[3].nfiles for s in subs)
     total_new_pkgs = base_parsed.npkg + sum(
@@ -452,8 +453,48 @@ def merge_nups(inputs: list[str], output_path: str | None, sub_kind: int, force_
     if total_new_pkgs > 64:
         raise SystemExit(f"Error: merged NUP would have {total_new_pkgs} packages (NUP v1 limit is 64).")
 
+    # Decide target file (in-place vs temporary file + atomic rename)
+    in_place = output_path is None
+    tmp_path: str | None = None
+    if in_place:
+        if base_parsed.is_split:
+            raise SystemExit("Error: base NUP is split into FAT32 parts; use -o <output.nup> to create a merged file.")
+        target_path = base_path
+        work_path = target_path
+        print(f"Mode: fast in-place append to {target_path}")
+        print("      (existing data is not moved; original header is updated only at the very end)")
+    else:
+        target_path = output_path
+        if os.path.isdir(target_path):
+            raise SystemExit(f"Error: -o path is an existing directory: {target_path}")
+        for _, _, inp_path, inp_parsed, inp_parts in entries:
+            if inp_parsed.is_split:
+                for pp in inp_parts:
+                    if paths_refer_to_same_file(target_path, pp):
+                        raise SystemExit(
+                            f"Error: -o path ({target_path}) points to a split part of input {inp_path}."
+                        )
+        tmp_path = make_temp_output_path(target_path)
+        work_path = tmp_path
+        print(f"Mode: copy base NUP ({base_parsed.total_size / (1024**3):.2f} GiB) -> {target_path} (via temporary file)")
+        try:
+            if base_parsed.is_split:
+                with NupReader(base_path) as r, open(work_path, "wb") as dst:
+                    r.copy_to(0, base_parsed.total_size, dst)
+            else:
+                shutil.copyfile(base_path, work_path)
+        except BaseException:
+            if os.path.exists(work_path):
+                try:
+                    os.remove(work_path)
+                except OSError:
+                    pass
+            raise
+
+    orig_size = os.path.getsize(work_path)
+
     print(f"Base: {base_path} (title=0x{base_tid:016x}, {base_parsed.npkg} pkg, {base_parsed.nfiles} files)")
-    for prog_idx, tid, spath, sparsed in subs:
+    for prog_idx, tid, spath, sparsed, _ in subs:
         print(f"  + Program {prog_idx}: {spath} (title=0x{tid:016x}, {sparsed.npkg} pkg, {sparsed.nfiles} files)")
 
     # 2. Build merged tables & append payloads/metadata
@@ -474,7 +515,7 @@ def merge_nups(inputs: list[str], output_path: str | None, sub_kind: int, force_
     child_base = len(new_children)
     pool_base = len(new_pool)
 
-    fp = open(target_path, "r+b")
+    fp = open(work_path, "r+b")
     try:
         fp.seek(0, os.SEEK_END)
         cur = fp.tell()
@@ -487,7 +528,7 @@ def merge_nups(inputs: list[str], output_path: str | None, sub_kind: int, force_
                 fp.write(b"\x00" * pad)
                 cur += pad
 
-        for prog_idx, sub_tid, spath, sp in subs:
+        for prog_idx, sub_tid, spath, sp, _ in subs:
             print(f"Appending Program {prog_idx} payloads ({sp.nfiles} files)...")
             with NupReader(spath) as sr:
                 # Dirs
@@ -604,25 +645,37 @@ def merge_nups(inputs: list[str], output_path: str | None, sub_kind: int, force_
         fp.flush()
         os.fsync(fp.fileno())
     except BaseException:
-        # Roll back appended bytes on any failure before header update
-        try:
-            fp.truncate(orig_size)
-            fp.flush()
-        except OSError:
-            pass
-        fp.close()
-        if not in_place and os.path.exists(target_path):
+        # Roll back appended bytes in-place, or remove temporary output file without touching any input
+        if in_place:
             try:
-                os.remove(target_path)
+                fp.truncate(orig_size)
+                fp.flush()
+            except OSError:
+                pass
+        fp.close()
+        if tmp_path is not None and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
             except OSError:
                 pass
         raise
     else:
         fp.close()
 
-    # 5. Full self-verification
+    # 5. Full self-verification (before atomically replacing target_path when -o was used)
     print("Verifying merged NUP integrity...")
-    verify_nup(target_path)
+    try:
+        verify_nup(work_path)
+        if tmp_path is not None:
+            os.replace(tmp_path, target_path)
+            tmp_path = None
+    except BaseException:
+        if tmp_path is not None and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
 
     # 6. In-place mode: rename base file so it clearly shows all embedded programs (e.g. [Program0+1].nup)
     final_path = target_path
@@ -631,10 +684,10 @@ def merge_nups(inputs: list[str], output_path: str | None, sub_kind: int, force_
         for pkg in base_parsed.packages:
             if is_subprogram_pkg(pkg, base_family):
                 all_progs.add(pkg["resolved_title"] & 0xFF)
-        for prog_idx, _, _, _ in subs:
+        for prog_idx, _, _, _, _ in subs:
             all_progs.add(prog_idx)
         renamed = build_merged_filename(target_path, sorted(all_progs))
-        if os.path.abspath(renamed) != os.path.abspath(target_path):
+        if not paths_refer_to_same_file(renamed, target_path):
             if os.path.exists(renamed):
                 print(f"Note: did not rename to {renamed} (file already exists)")
             else:
@@ -674,6 +727,7 @@ def remove_subprograms(
             raise SystemExit("Error: --remove requires at least one program index (e.g. '1', '1,2', or 'all').")
 
     with NupReader(nup_path) as r:
+        input_parts = list(r.part_paths)
         p = ParsedNup(r)
         base_tid = p.primary_title()
         base_family = base_tid & ~0x8FF
@@ -726,8 +780,15 @@ def remove_subprograms(
         in_place = output_path is None
         if in_place and p.is_split:
             raise SystemExit("Error: input NUP is split into FAT32 parts; use -o <output.nup> to write a cleaned NUP.")
-        if not in_place and os.path.abspath(output_path) == os.path.abspath(nup_path):
-            raise SystemExit("Error: -o path equals input; omit -o for fast in-place mode.")
+        if not in_place:
+            if os.path.isdir(output_path):
+                raise SystemExit(f"Error: -o path is an existing directory: {output_path}")
+            if p.is_split:
+                for pp in input_parts:
+                    if paths_refer_to_same_file(output_path, pp):
+                        raise SystemExit(
+                            f"Error: -o path ({output_path}) points to a split part of input {nup_path}."
+                        )
 
         rem_str = ", ".join(
             f"Program {pkg['resolved_title'] & 0xFF} (kind={pkg['kind']}, ver={pkg['version']})" for pkg in removed_pkgs
@@ -886,8 +947,9 @@ def remove_subprograms(
         if reclaimed >= 0:
             print(f"Reclaimed: {reclaimed / (1024**2):.2f} MiB")
     else:
-        print(f"Mode: writing compacted NUP -> {target_path}")
-        fp = open(target_path, "wb")
+        tmp_path = make_temp_output_path(target_path)
+        print(f"Mode: writing compacted NUP -> {target_path} (via temporary file)")
+        fp = open(tmp_path, "wb")
         try:
             with NupReader(nup_path) as sr:
                 fp.write(b"\x00" * 0x80)
@@ -968,9 +1030,9 @@ def remove_subprograms(
                 os.fsync(fp.fileno())
         except BaseException:
             fp.close()
-            if os.path.exists(target_path):
+            if os.path.exists(tmp_path):
                 try:
-                    os.remove(target_path)
+                    os.remove(tmp_path)
                 except OSError:
                     pass
             raise
@@ -978,7 +1040,20 @@ def remove_subprograms(
             fp.close()
 
     print("Verifying cleaned NUP integrity...")
-    verify_nup(target_path)
+    if in_place:
+        verify_nup(target_path)
+    else:
+        try:
+            verify_nup(tmp_path)
+            os.replace(tmp_path, target_path)
+            tmp_path = None
+        except BaseException:
+            if tmp_path is not None and os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
 
     final_path = target_path
     if in_place and not no_rename:
@@ -987,7 +1062,7 @@ def remove_subprograms(
             if is_subprogram_pkg(pkg, base_family):
                 rem_progs.add(pkg["resolved_title"] & 0xFF)
         renamed = build_merged_filename(target_path, sorted(rem_progs))
-        if os.path.abspath(renamed) != os.path.abspath(target_path):
+        if not paths_refer_to_same_file(renamed, target_path):
             if os.path.exists(renamed):
                 print(f"Note: did not rename to {renamed} (file already exists)")
             else:
