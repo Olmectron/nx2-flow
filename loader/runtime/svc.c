@@ -28,8 +28,12 @@ static inline u64 compat_block(void) { return nx2_compat ? nx2_compat_block : 0;
 static inline u64 compat_block(void) { return 0; }
 #endif
 static u32 heap_size_called;
+static u64 phys_ever_mapped;
+static u64 host_used_base;
 void nx2_heap_set(void *base, u64 size) {
     heap_base = base, heap_max = size;
+    host_used_base = 0;
+    __atomic_store_n(&phys_ever_mapped, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&heap_size_called, 0, __ATOMIC_RELEASE);
 }
 // A Switch 2 game's (main.c): no block is set aside. The kernel's heap is the host's part alone, `host` bytes from `base`, and the
@@ -38,6 +42,9 @@ void nx2_heap_set(void *base, u64 size) {
 static u64 live_base, live_host;
 void nx2_heap_live(u64 base, u64 host, u64 most) {
     live_base = base, live_host = host, heap_max = most;
+    u64 u = 0;
+    host_used_base = R_SUCCEEDED(svcGetInfo(&u, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0)) ? u : 0;
+    __atomic_store_n(&phys_ever_mapped, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&heap_size_called, 0, __ATOMIC_RELEASE);
 }
 // (<folder>/vam: the pool for the game's address regions comes after the host's part, before the game's heap, and is the host's
@@ -49,6 +56,8 @@ void nx2_heap_pool(u64 mb) {
     }
     const u64 got = nx2_vam_init(live_base, live_host, mb);
     live_host += got;
+    u64 u = 0;
+    if (R_SUCCEEDED(svcGetInfo(&u, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0))) host_used_base = u;
     // (The pool comes out of the heap the game is told of: told of the whole, a game that sizes its heap by it asked the kernel
     // for the pool's bytes more than there are, and was refused.)
     heap_max = heap_max > got ? heap_max - got : 0;
@@ -74,8 +83,21 @@ void nx2_game_memory(u64 *at, u64 *heap, u64 *more, u64 *told, int *probe) {
     const u64 block = compat_block(), all = heap_now;
     *at = (live_base ? live_base + live_host : (u64)heap_base) + block;
     *heap = all > block ? all - block : 0;
-    *more = __atomic_load_n(&phys_mapped, __ATOMIC_RELAXED) + nx2_vam_mapped();
-    *told = heap_max;
+    u64 extra = __atomic_load_n(&phys_mapped, __ATOMIC_RELAXED) + nx2_vam_mapped();
+    u64 budget = heap_max;
+    // For live-heap Switch 2 games, derive non-heap physical usage directly from kernel UsedMemorySize so
+    // sparse svcUnmapPhysicalMemory calls cannot drift the overlay RAM meter downward (e.g. Cyberpunk 2077).
+    if (live_base && !nx2_vam && host_used_base) {
+        u64 cur_used = 0, cur_total = 0;
+        if (R_SUCCEEDED(svcGetInfo(&cur_used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0))) {
+            const u64 base_used = host_used_base + all;
+            extra = cur_used > base_used ? cur_used - base_used : 0;
+        }
+        if (!(*heap) && R_SUCCEEDED(svcGetInfo(&cur_total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0)) && cur_total > host_used_base)
+            budget = cur_total - host_used_base;
+    }
+    *more = extra;
+    *told = budget;
     *probe = !heap_unclear && __atomic_load_n(&counts[0x34], __ATOMIC_RELAXED) != 0;
 }
 // (the part of the heap the kernel just added, looked at before the game has it: 64 places of it)
@@ -1708,6 +1730,13 @@ int nx2_svc(u64 *r, u32 n) {
             now = __atomic_load_n(&phys_mapped, __ATOMIC_RELAXED);
         } else if (n == 0x2C) {
             now = __atomic_add_fetch(&phys_mapped, r[1], __ATOMIC_RELAXED);
+            // Games that allocate all memory via MapPhysicalMemory and never call SetHeapSize (e.g. Cyberpunk 2077)
+            // would otherwise leave heap_size_called == 0 forever, freezing GetInfo(UsedMemorySize) at 128 MiB.
+            // Once >= 64 MiB is mapped (well past SDK startup HeapDef checks), enable live UsedMemorySize reporting.
+            if (__atomic_add_fetch(&phys_ever_mapped, r[1], __ATOMIC_RELAXED) >= (64ull << 20) &&
+                !__atomic_exchange_n(&heap_size_called, 1, __ATOMIC_ACQ_REL)) {
+                nx2_log("[svc] physical memory >= 64 MB mapped without SetHeapSize: live UsedMemorySize enabled\n");
+            }
         } else {
             u64 cur = __atomic_load_n(&phys_mapped, __ATOMIC_RELAXED);
             do {
