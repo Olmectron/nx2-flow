@@ -52,21 +52,21 @@ void nx2_host_capture(void) {
 // isn't known. The SDK keeps it in its record of the thread (nn::os::GetCurrentThread), where isn't looked up: the record is
 // searched for one of the handles the kernel gave the game's threads (svc.c keeps them) or the main thread's, once per thread.
 u32 nx2_main_handle;
+static void *(*gl_current_thread)(void);
+static struct {
+    const void *record;
+    u32 handle;
+} gl_known_threads[128];
+static u32 gl_known_count;
 u32 nx2_thread_handle(void) {
     extern u32 nx2_threads[96];
-    static void *(*current)(void);
-    static struct {
-        const void *record;
-        u32 handle;
-    } known[128];
-    static u32 known_count;
     if (!nx2_threads[0]) return 0;  // (the game hasn't made a thread yet: the SDK may not be ready to be asked)
-    if (!current) current = (void *(*)(void))nx2_symbol("_ZN2nn2os16GetCurrentThreadEv");
-    const u32 *record = current ? current() : NULL;
+    if (!gl_current_thread) gl_current_thread = (void *(*)(void))nx2_symbol("_ZN2nn2os16GetCurrentThreadEv");
+    const u32 *record = gl_current_thread ? gl_current_thread() : NULL;
     if (!record) return 0;
-    const u32 count = __atomic_load_n(&known_count, __ATOMIC_ACQUIRE);
+    const u32 count = __atomic_load_n(&gl_known_count, __ATOMIC_ACQUIRE);
     for (u32 k = 0; k < count && k < 128; k++)
-        if (known[k].record == record) return known[k].handle;
+        if (gl_known_threads[k].record == record) return gl_known_threads[k].handle;
     u32 handle = 0;
     for (u32 i = 0; i < 0x1C0 / 4 && !handle; i++) {
         const u32 v = record[i];
@@ -75,9 +75,9 @@ u32 nx2_thread_handle(void) {
         for (u32 k = 0; k < 96 && !handle; k++)
             if (nx2_threads[k] == v) handle = v;
     }
-    const u32 at = __atomic_fetch_add(&known_count, 1, __ATOMIC_ACQ_REL);
-    if (at < 128) known[at].handle = handle, known[at].record = record;
-    else __atomic_store_n(&known_count, 128, __ATOMIC_RELEASE);
+    const u32 at = __atomic_fetch_add(&gl_known_count, 1, __ATOMIC_ACQ_REL);
+    if (at < 128) gl_known_threads[at].handle = handle, gl_known_threads[at].record = record;
+    else __atomic_store_n(&gl_known_count, 128, __ATOMIC_RELEASE);
     return handle;
 }
 
@@ -572,38 +572,42 @@ static struct {
     u8 out[4];  // the pictures the game holds, by their numbers: four at most, as a real decoder has only so many buffers
 } mv;
 static u8 mv_in[2u << 20], mv_out[3u << 20];
+static struct {
+    void (*signal)(void *);
+    void (*buf_set)(void *, void *, u64);
+    void (*buf_range)(void *, int, int);
+    void (*fmt_set)(void *, const char *, int);
+    void (*fmt_rect)(void *, const char *, int, int, int, int);
+    int (*fmt_find)(const void *, const char *, int *);
+    void *(*buf_base)(const void *);
+    u64 (*buf_capacity)(const void *);
+} mv_syms;
 static void mv_signal(int which) {
-    static void (*signal)(void *);
-    if (!signal) signal = (void (*)(void *))nx2_symbol("_ZN2nn2os11SignalEventEPNS0_9EventTypeE");
-    if (signal && mv.events && mv.events[which]) signal(mv.events[which]);
+    if (!mv_syms.signal) mv_syms.signal = (void (*)(void *))nx2_symbol("_ZN2nn2os11SignalEventEPNS0_9EventTypeE");
+    if (mv_syms.signal && mv.events && mv.events[which]) mv_syms.signal(mv.events[which]);
 }
 static u32 mv_size(void) { return (u32)(mv.w > 0 && mv.h > 0 ? mv.w * mv.h * 3 / 2 : 0); }
 static void mv_say(const char *what, s64 a, s64 b) {
     if (mv.said < 400) mv.said++, nx2_log("[movie] %s (%d, %d)\n", what, a, b);
 }
 static void mv_buffer(void *buffer, void *memory, u32 room, u32 used) {
-    static void (*set)(void *, void *, u64);
-    static void (*range)(void *, int, int);
-    if (!set) set = (void (*)(void *, void *, u64))nx2_symbol("_ZN5movie6Buffer18SetDataAndCapacityEPvm");
-    if (!range) range = (void (*)(void *, int, int))nx2_symbol("_ZN5movie6Buffer8SetRangeEii");
-    if (set) set(buffer, memory, room);
-    if (range) range(buffer, 0, (int)used);
+    if (!mv_syms.buf_set) mv_syms.buf_set = (void (*)(void *, void *, u64))nx2_symbol("_ZN5movie6Buffer18SetDataAndCapacityEPvm");
+    if (!mv_syms.buf_range) mv_syms.buf_range = (void (*)(void *, int, int))nx2_symbol("_ZN5movie6Buffer8SetRangeEii");
+    if (mv_syms.buf_set) mv_syms.buf_set(buffer, memory, room);
+    if (mv_syms.buf_range) mv_syms.buf_range(buffer, 0, (int)used);
 }
 static void mv_format(void *data) {
-    static void (*set)(void *, const char *, int);
-    static void (*rect)(void *, const char *, int, int, int, int);
-    if (!set) set = (void (*)(void *, const char *, int))nx2_symbol("_ZN5movie9MediaData8SetInt32EPKci");
-    if (!rect) rect = (void (*)(void *, const char *, int, int, int, int))nx2_symbol("_ZN5movie9MediaData7SetRectEPKciiii");
-    if (!data || !set) return;
-    set(data, "width", mv.w), set(data, "height", mv.h), set(data, "stride", mv.w), set(data, "slice-height", mv.h), set(data, "color-format", 21);
-    if (rect) rect(data, "crop", 0, 0, mv.w - 1, mv.h - 1);
+    if (!mv_syms.fmt_set) mv_syms.fmt_set = (void (*)(void *, const char *, int))nx2_symbol("_ZN5movie9MediaData8SetInt32EPKci");
+    if (!mv_syms.fmt_rect) mv_syms.fmt_rect = (void (*)(void *, const char *, int, int, int, int))nx2_symbol("_ZN5movie9MediaData7SetRectEPKciiii");
+    if (!data || !mv_syms.fmt_set) return;
+    mv_syms.fmt_set(data, "width", mv.w), mv_syms.fmt_set(data, "height", mv.h), mv_syms.fmt_set(data, "stride", mv.w), mv_syms.fmt_set(data, "slice-height", mv.h), mv_syms.fmt_set(data, "color-format", 21);
+    if (mv_syms.fmt_rect) mv_syms.fmt_rect(data, "crop", 0, 0, mv.w - 1, mv.h - 1);
 }
 static u32 mv_configure(void *decoder, void *format) {
     (void)decoder;
-    static int (*find)(const void *, const char *, int *);
-    if (!find) find = (int (*)(const void *, const char *, int *))nx2_symbol("_ZNK5movie9MediaData9FindInt32EPKcPi");
+    if (!mv_syms.fmt_find) mv_syms.fmt_find = (int (*)(const void *, const char *, int *))nx2_symbol("_ZNK5movie9MediaData9FindInt32EPKcPi");
     mv.w = mv.h = 0, mv.count = 0;
-    if (find && format) find(format, "width", &mv.w), find(format, "height", &mv.h);
+    if (mv_syms.fmt_find && format) mv_syms.fmt_find(format, "width", &mv.w), mv_syms.fmt_find(format, "height", &mv.h);
     if (mv.w <= 0 || mv.h <= 0 || mv_size() > sizeof mv_out) mv.w = 1280, mv.h = 720;
     memset(mv_out, 16, (size_t)mv.w * (size_t)mv.h);  // (a dark picture: luma, then the two colors' middle)
     memset(mv_out + (size_t)mv.w * (size_t)mv.h, 128, (size_t)mv.w * (size_t)mv.h / 2);
@@ -710,18 +714,15 @@ static u32 mv_out_index(void *decoder, int *index, s64 *time, u32 *flags, int *r
 static u32 mv_out_buffer(void *decoder, int index, void *buffer) {
     (void)decoder, (void)index;
     // (the picture is copied into the memory the game's buffer already has: the game gives it its own, and reads the picture there)
-    static void *(*base)(const void *);
-    static u64 (*capacity)(const void *);
-    static void (*range)(void *, int, int);
-    if (!base) base = (void *(*)(const void *))nx2_symbol("_ZNK5movie6Buffer4BaseEv");
-    if (!capacity) capacity = (u64 (*)(const void *))nx2_symbol("_ZNK5movie6Buffer8CapacityEv");
-    if (!range) range = (void (*)(void *, int, int))nx2_symbol("_ZN5movie6Buffer8SetRangeEii");
-    void *to = base && buffer ? base(buffer) : NULL;
-    const u64 room = capacity && buffer ? capacity(buffer) : 0;
+    if (!mv_syms.buf_base) mv_syms.buf_base = (void *(*)(const void *))nx2_symbol("_ZNK5movie6Buffer4BaseEv");
+    if (!mv_syms.buf_capacity) mv_syms.buf_capacity = (u64 (*)(const void *))nx2_symbol("_ZNK5movie6Buffer8CapacityEv");
+    if (!mv_syms.buf_range) mv_syms.buf_range = (void (*)(void *, int, int))nx2_symbol("_ZN5movie6Buffer8SetRangeEii");
+    void *to = mv_syms.buf_base && buffer ? mv_syms.buf_base(buffer) : NULL;
+    const u64 room = mv_syms.buf_capacity && buffer ? mv_syms.buf_capacity(buffer) : 0;
     const u64 size = mv_size() < room ? mv_size() : room;
     mv_say("a picture copied to the game's buffer: its room, what is copied", (s64)room, (s64)size);
     if (to && size) memcpy(to, mv_out, size);
-    if (range && to) range(buffer, 0, (int)size);
+    if (mv_syms.buf_range && to) mv_syms.buf_range(buffer, 0, (int)size);
     return 0;
 }
 static u32 mv_out_buffer_format(void *decoder, int index, void *buffer, void *format) {
@@ -1042,4 +1043,26 @@ void *nx2_override(const char *name) {
     return NULL;
 #endif
 }
+
+#ifdef NX2_LOADER
+void nx2_gl_reset(void) {
+    gl_current_thread = NULL;
+    __atomic_store_n(&gl_known_count, 0, __ATOMIC_RELEASE);
+    memset(gl_known_threads, 0, sizeof gl_known_threads);
+    host_count = 0;
+    os_create_system_event = NULL;
+    real_perf_set = NULL;
+    real_perf_get = NULL;
+    perf_kept[0] = 0, perf_kept[1] = 0;
+    memset(&mv, 0, sizeof mv);
+    memset(&mv_syms, 0, sizeof mv_syms);
+    real_first_block = NULL;
+    real_initialize_mutex = NULL;
+    real_vsnprintf = NULL;
+    real_create_thread = NULL;
+    real_get_save_data_size = NULL;
+    real_get_device_save_data_size = NULL;
+    real_read_file = NULL;
+}
+#endif
 #endif

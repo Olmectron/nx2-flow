@@ -194,10 +194,10 @@ static void *get_watched(void *device, const char *name) {
     return (void *)entries[k];
 }
 
+static Loader real_loader;
 static void *loader_watched(const char *name) {
-    static Loader real;
-    if (!real) real = (Loader)nx2_symbol("nvnBootstrapLoader");
-    void *p = real ? real(name) : NULL;
+    if (!real_loader) real_loader = (Loader)nx2_symbol("nvnBootstrapLoader");
+    void *p = real_loader ? real_loader(name) : NULL;
     nx2_log("[nvn] the game's own driver is asked for %s: %p\n", name, (u64)p);
     if (p && !strcmp(name, "nvnDeviceGetProcAddress")) {
         real_get = (GetProc)p;
@@ -856,7 +856,7 @@ static void ov_visible(u64 window, u64 tex, s32 v[4]) {
 #include "nvnbig.h"
 // The game's controllers, read from its own shared memory with hid (read only): the buttons of every controller connected.
 static u64 ov_buttons(void) {
-    const u64 at = __atomic_load_n(&nx2_hid_shmem, __ATOMIC_RELAXED);
+    const u64 at = __atomic_load_n(&nx2_hid_shmem, __ATOMIC_ACQUIRE);
     if (!at) return 0;
     const HidSharedMemory *m = (const HidSharedMemory *)at;
     u64 b = 0;
@@ -1509,7 +1509,7 @@ static void hud_blend(u32 *out, const u32 *src, const u32 *game, u32 n) {
 
 // A touch on the panel (the handheld's screen, read from the game's own shared memory with hid): the next of its modes.
 static int ov_touch(u32 *tx, u32 *ty) {  // (1: a finger is on the screen, at a place of 1280x720)
-    const u64 at = __atomic_load_n(&nx2_hid_shmem, __ATOMIC_RELAXED);
+    const u64 at = __atomic_load_n(&nx2_hid_shmem, __ATOMIC_ACQUIRE);
     if (!at) return 0;
     const HidTouchScreenLifo *l = &((const HidSharedMemory *)at)->touchscreen.lifo;
     const u64 tail = l->header.tail;
@@ -1560,33 +1560,75 @@ static void nx2_overlay_tick(void) {
 
 // (made by log.c's thread once the overlay is on: below every thread of the game's (the log's own thread had the priority of the
 // game's main thread, and the panel drawn there cost it frames, 2026-12-12), on core 3, which the game's threads leave to others)
+static u32 ov_thread_lock;
+static int ov_made;
+static volatile u32 ov_quit, ov_block_spawn;
+static Thread ov_meters_thread, ov_blend_thread;
+static int ov_meters_up, ov_blend_up;
+
 static void meters_main(void *arg) {
     (void)arg;
-    for (;;) {  // (a touch looked for each 30 ms, the meters each half second)
+    while (!__atomic_load_n(&ov_quit, __ATOMIC_ACQUIRE)) {  // (a touch looked for each 30 ms, the meters each half second)
         svcSleepThread(30000000);
+        if (__atomic_load_n(&ov_quit, __ATOMIC_ACQUIRE)) break;
         if (!menu_open) hud_touch(), ram_look();
-        nx2_overlay_tick();
+        if (!__atomic_load_n(&ov_quit, __ATOMIC_ACQUIRE)) nx2_overlay_tick();
     }
 }
 static void blend_main(void *arg);
 void nx2_overlay_thread(void) {
-    static int made;
-    if (made || !nx2_overlay || fps.state != 1) return;
-    made = 1;
-    static Thread t;
+    if (__atomic_load_n(&ov_made, __ATOMIC_ACQUIRE) || __atomic_load_n(&ov_block_spawn, __ATOMIC_ACQUIRE) || !nx2_overlay ||
+        __atomic_load_n(&fps.state, __ATOMIC_ACQUIRE) != 1)
+        return;
+    nx2_spin_lock(&ov_thread_lock);
+    if (ov_made || __atomic_load_n(&ov_block_spawn, __ATOMIC_ACQUIRE) || !nx2_overlay || fps.state != 1) {
+        nx2_spin_unlock(&ov_thread_lock);
+        return;
+    }
+    __atomic_store_n(&ov_quit, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&ov_made, 1, __ATOMIC_RELEASE);
     u64 mask = 0;
     svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
     const int core = mask >> 3 & 1 ? 3 : -2;
-    const Result rc = threadCreate(&t, meters_main, NULL, NULL, 0x10000, 0x3B, core);
-    if (R_SUCCEEDED(rc)) threadStart(&t);
+    const Result rc = threadCreate(&ov_meters_thread, meters_main, NULL, NULL, 0x10000, 0x3B, core);
+    if (R_SUCCEEDED(rc)) {
+        if (R_SUCCEEDED(threadStart(&ov_meters_thread))) ov_meters_up = 1;
+        else threadClose(&ov_meters_thread);
+    }
     nx2_log("[overlay] the meters' thread: %x (core %d, priority 59)\n", (u64)rc, (s64)core);
     if (fps.rb_ok) {  // (and the see-through panel's: it sleeps while the panel is solid)
-        static Thread bt;
-        const Result rc2 = threadCreate(&bt, blend_main, NULL, NULL, 0x8000, 0x3B, core);
-        if (R_SUCCEEDED(rc2)) threadStart(&bt);
+        const Result rc2 = threadCreate(&ov_blend_thread, blend_main, NULL, NULL, 0x8000, 0x3B, core);
+        if (R_SUCCEEDED(rc2)) {
+            if (R_SUCCEEDED(threadStart(&ov_blend_thread))) ov_blend_up = 1;
+            else threadClose(&ov_blend_thread);
+        }
         nx2_log("[overlay] the see-through panel's thread: %x\n", (u64)rc2);
     }
+    nx2_spin_unlock(&ov_thread_lock);
 }
+
+#ifdef NX2_LOADER
+void nx2_overlay_stop(void) {
+    nx2_spin_lock(&ov_thread_lock);
+    __atomic_store_n(&ov_block_spawn, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&ov_quit, 1, __ATOMIC_RELEASE);
+    const int m_up = ov_meters_up, b_up = ov_blend_up;
+    ov_meters_up = 0, ov_blend_up = 0;
+    nx2_spin_unlock(&ov_thread_lock);
+    if (m_up) {
+        threadWaitForExit(&ov_meters_thread);
+        threadClose(&ov_meters_thread);
+    }
+    if (b_up) {
+        threadWaitForExit(&ov_blend_thread);
+        threadClose(&ov_blend_thread);
+    }
+    nx2_spin_lock(&ov_thread_lock);
+    __atomic_store_n(&ov_made, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&ov_quit, 0, __ATOMIC_RELEASE);
+    nx2_spin_unlock(&ov_thread_lock);
+}
+#endif
 
 enum { MENU_ROWS = NX2_PATCHES + 1, MENU_SHOWN = 8 };
 // (three pages: the game's settings, the panel's and the patches')
@@ -2287,9 +2329,10 @@ static int tr_wanted(void) { return nx2_hud_alpha < 100 && fps.rb_ok && !menu_op
 // (the loader's thread that blends: on the meters' core, each 2 ms while the panel is see-through)
 static void blend_main(void *arg) {
     (void)arg;
-    for (;;) {
+    while (!__atomic_load_n(&ov_quit, __ATOMIC_ACQUIRE)) {
         const int on = tr_wanted();
         svcSleepThread(on ? 2000000 : 50000000);
+        if (__atomic_load_n(&ov_quit, __ATOMIC_ACQUIRE)) break;
         if (on) blend_step();
         else tr.pub = -1;
     }
@@ -2678,6 +2721,94 @@ static u64 swap_interval_watched(void *layer, int interval) {
                                    : wanted ? "; over 60 fps is off (game.cfg over60=on, Over 60 fps), so it stays at 60 at most" : "");
     return extended ? ext_swap_interval(layer, 1, hz) : real_swap_interval(layer, interval);
 }
+
+#ifdef NX2_LOADER
+void nx2_nvn_watch_reset(void) {
+    extern u8 *nx2_fps_storage;
+    real_loader = NULL;
+    real_get = NULL;
+    real_set_textures = NULL;
+    real_set_device = NULL;
+    real_set_interval = NULL;
+    real_set_crop = NULL;
+    real_get_vsync = NULL;
+    real_wait_event = NULL;
+    real_op_mode = NULL;
+    real_perf_mode = NULL;
+    real_try_pop = NULL;
+    real_notif_event = NULL;
+    real_holder_init = NULL;
+    real_link = NULL;
+    real_wait_any = NULL;
+    real_timed_wait_any = NULL;
+    real_layer_crop = NULL;
+    real_boost = NULL;
+    real_hdr = NULL;
+    real_swap_interval = NULL;
+    ext_swap_interval = NULL;
+    crop_layer = NULL;
+    fps_device = NULL;
+    fps_wins_count = 0;
+    memset(fps_wins, 0, sizeof fps_wins);
+    fps_queues_count = 0;
+    memset(fps_queues, 0, sizeof fps_queues);
+    fps_queues_lock = 0;
+    memset(crops, 0, sizeof crops);
+    memset(layer_crop, 0, sizeof layer_crop);
+    memset(&fps, 0, sizeof fps);
+    memset(&fsr, 0, sizeof fsr);
+    memset(&big, 0, sizeof big);
+    memset(&tr, 0, sizeof tr);
+    tr.pub = -1;
+    tr_ticks = 0;
+    memset(&hud, 0, sizeof hud);
+    hud.shown = -1;
+    hud_up = 1;
+    vis_w = 0, vis_h = 0;
+    ov_pf = 0, ov_hdr = 0, ov_top_first = 0;
+    game_interval = 1;
+    nx2_over60 = 0;
+    memset(&meters, 0, sizeof meters);
+    meters.gpu = -1, meters.ram = -1;
+    hist_n = 0;
+    nx2_gpu_busy_ns = 0, nx2_gpu_frames = 0;
+    fps_target = 60, fps_peak16 = 60 << 4;
+    menu_open = 0;
+    memset(&menu, 0, sizeof menu);
+    memset(&mt, 0, sizeof mt);
+    input_count = 0, input_hidden = 0, input_back_at = 0, combo_held = 0;
+    memset(inputs, 0, sizeof inputs);
+    memset(vsync_events, 0, sizeof vsync_events);
+    memset(vsync_last, 0, sizeof vsync_last);
+    memset(vsync_period, 0, sizeof vsync_period);
+    memset(vsync_half, 0, sizeof vsync_half);
+    notif_event = NULL, notif_holder = NULL, notif_mw = NULL, notif_pending = 0;
+    boost_game = 0, boost_used = 1, boost_sent = 0;
+    res_targets = NULL, res_viewport = NULL, res_viewports = NULL;
+    memset(res_draw, 0, sizeof res_draw);
+    memset(res_lists, 0, sizeof res_lists);
+    memset(res_sizes, 0, sizeof res_sizes);
+    res_bank = 0, res_all[0] = 0, res_all[1] = 0, res_on = 0;
+    memset(&rres, 0, sizeof rres);
+    memset(force_tex, 0, sizeof force_tex);
+    memset(force_reg, 0, sizeof force_reg);
+    memset(force_mem, 0, sizeof force_mem);
+    memset(force_lists, 0, sizeof force_lists);
+    memset(&force, 0, sizeof force);
+    nx2_fps_storage = NULL;
+    nx2_fsr_storage = NULL;
+    nx2_res_storage = NULL;
+    nx2_res_storage_size = 0;
+    memset(made_ticks, 0, sizeof made_ticks);
+    memset(made_calls, 0, sizeof made_calls);
+    frame_longest = 0;
+    nogpu = 0;
+    watched_count = 0;
+    memset(watched, 0, sizeof watched);
+    nx2_nvn_ring_in = 0;
+    __atomic_store_n(&ov_block_spawn, 0, __ATOMIC_RELEASE);
+}
+#endif
 
 // (gl2.c asks, for a game whose graphics are its own SDK's)
 void *nx2_nvn_watch(const char *name) {

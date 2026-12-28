@@ -196,6 +196,8 @@ u32 nx2_perf_now;  // (the program's performance configuration now: the overlay'
 static void mode_said(void) {
     static int ready = -1, said;
     static u32 mode_then = ~0u, now_then = ~0u;
+    extern volatile u32 nx2_mpa_shutting_down;
+    if (__atomic_load_n(&nx2_mpa_shutting_down, __ATOMIC_ACQUIRE) || !serviceIsActive(appletGetServiceSession_SelfController())) return;
     if (ready < 0) ready = R_SUCCEEDED(apmInitialize());
     if (!ready) return;
     ApmPerformanceMode mode = ApmPerformanceMode_Invalid;
@@ -227,7 +229,11 @@ static void writer_main(void *arg) {
         const int due = !q && (!looked || armTicksToNs(tick - looked) >= 2000000000ull);
         if (due) looked = tick, mode_said();
         void nx2_overlay_thread(void);  // (nvnwatch.c: the overlay's meters and its panel, on a thread of their own)
+#ifdef NX2_LOADER
+        if (!q && !__atomic_load_n(&nx2_mpa_shutting_down, __ATOMIC_ACQUIRE)) nx2_overlay_thread();
+#else
         if (!q) nx2_overlay_thread();
+#endif
 #endif
 #ifdef NX2_LOADER
         nx2_told_short_flush();
@@ -259,6 +265,9 @@ static void writer_main(void *arg) {
 }
 
 void nx2_log_start(void) {
+    static int started;
+    if (started) return;
+    started = 1;
     mkdir("sdmc:/" NX2_TOOL, 0777);
 #ifdef NX2_LOADER
     {
