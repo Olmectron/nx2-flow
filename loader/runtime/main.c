@@ -737,6 +737,9 @@ int main(int argc, char **argv) {
         nx2_gl_config();
     }
 #endif
+#if defined(__SWITCH2__) || defined(NX2_LOADER)
+    nx2_nvn_prepare();
+#endif
     if (nx2_load()) {  // (the modules couldn't be put in memory: said in the log, and back to where this was started from)
 #ifdef NX2_LOADER
         nx2_log("[nx2] the game's modules couldn't be put in memory\n");
