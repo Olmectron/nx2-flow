@@ -211,6 +211,7 @@ extern int nx2_ownapplet;  // the SDK registers with the system itself, as on a 
 extern int nx2_noplt;  // calls between modules go straight to the function, none logged (<folder>/noplt)
 extern int nx2_stackwatch;  // a thread's stack left at each system call, its least said (<folder>/stackwatch)
 extern int nx2_bounce;  // the game's files are read into the port's memory first, then copied (<folder>/bounce)
+void nx2_nvn_prepare(void);
 extern int nx2_nvnlock;  // the watched calls of the game's graphics driver, one at a time (<folder>/nvnlock)
 extern int nx2_hold_from, nx2_hold_to;  // the game's threads of these numbers are never started (<folder>/hold)
 extern int nx2_wide;     // game.cfg cores=wide, the overlay's "More CPU cores": the game's threads also on cores 3 to 5, its main thread alone on core 0 (svc.c)

@@ -11,6 +11,7 @@
 #include <switch.h>
 
 #include "nx2.h"
+#include "nvnsettings.h"
 #include "keep.h"
 #include "patches.h"
 #include "hhboost.h"
@@ -22,7 +23,13 @@ typedef void *(*Loader)(const char *);
 typedef void *(*GetProc)(void *, const char *);
 
 static GetProc real_get;
-static int nogpu;
+static NvnSettings nvn_settings;
+
+void nx2_nvn_prepare(void) {
+    nvn_settings = nvn_read_settings(NX2_F("nogpu"), NX2_F("nvnnative"), nx2_nvnlock);
+    if (nvn_settings.native)
+        nx2_log("[nvn] <folder>/nvnnative: the game's driver is not watched, and the log has no line of how fast the game runs\n");
+}
 void nx2_log(const char *fmt, ...);
 static void fps_present(u64 queue, u64 window, u64 index);
 static void fps_window_made(u64 window, u64 builder);
@@ -182,7 +189,7 @@ static void *get_watched(void *device, const char *name) {
     const u32 k = watched_count++;
     strncpy(watched[k].name, name, sizeof watched[k].name - 1);
     watched[k].real = (Fn4)p;
-    watched[k].held = ((nogpu & 1) && !strcmp(name, "nvnQueueSubmitCommands")) || ((nogpu & 2) && !strncmp(name, "nvnQueuePresentTexture", 22));
+    watched[k].held = ((nvn_settings.nogpu & 1) && !strcmp(name, "nvnQueueSubmitCommands")) || ((nvn_settings.nogpu & 2) && !strncmp(name, "nvnQueuePresentTexture", 22));
     watched[k].shows = !strncmp(name, "nvnQueuePresentTexture", 22);
     watched[k].submits = !strcmp(name, "nvnQueueSubmitCommands");
     watched[k].kind = !strncmp(name, "nvnProgram", 10)                                          ? 1
@@ -2724,28 +2731,7 @@ void *nx2_nvn_watch(const char *name) {
         return real_wait_event ? (void *)wait_event_watched : NULL;
     }
     if (strcmp(name, "nvnBootstrapLoader")) return NULL;
-    nogpu = 0;
-    FILE *f = fopen(NX2_F("nogpu"), "rb");
-    // (the file says which: "submit", "present", or anything else for both)
-    if (f) {
-        char what[16] = {0};
-        fread(what, 1, sizeof what - 1, f);
-        fclose(f);
-        nogpu = !strncmp(what, "submit", 6) ? 1 : !strncmp(what, "present", 7) ? 2 : 3;
-    }
-    // (<folder>/nvnnative: the game's driver as its SDK has it, with nothing of this in between. The watching stays the rule: the
-    // log's pictures a second, its longest wait between two and the memory for graphics in use come from it, and so does what
-    // a report of a game that ended says of its last call. For a game that the watching itself is in the way of; pull request
-    // 17, by ptichalouf, after nx2-relink's pull request 27 by cosminneamtiu, which made the native way the rule.)
-    if (!nogpu && !nx2_nvnlock) {
-        f = fopen(NX2_F("nvnnative"), "rb");
-        if (f) {
-            static int said;
-            fclose(f);
-            if (!said++) nx2_log("[nvn] <folder>/nvnnative: the game's driver is not watched, and the log has no line of how fast the game runs\n");
-            return NULL;
-        }
-    }
+    if (nvn_settings.native) return NULL;
     return (void *)loader_watched;
 }
 #endif
