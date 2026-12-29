@@ -6,6 +6,7 @@
 int nx2_remote_named(const char *path);
 // What the menu said with the game (main.c): the PC ("address:port"), the USB drive's read form, the game's folder on the card.
 void nx2_remote_setup(const char *pc_host, u32 usb_urb, u32 usb_urbs, const char *card_home);
+void nx2_remote_fast(void);
 // The game's folder on the card that goes with a remote one ("sdmc:/nx2-flow/usb/<name>"), or "" when none was said.
 const char *nx2_remote_card_home(void);
 // The drive or the PC opened, and the thread that reads them started: 0, or -1 (the log says why).

@@ -413,7 +413,7 @@ static std::vector<std::string> mods_checked(const std::string& said) {
 }
 
 enum AdvancedRow { kAdvancedMemory, kAdvancedRoom, kAdvancedLearn };
-enum SourceRow { kSrcUsb, kSrcNet, kSrcFrom, kSrcUsbSpeed, kSrcPcSpeed, kSrcPcHost, kSrcDone };
+enum SourceRow { kSrcUsb, kSrcNet, kSrcFrom, kSrcUsbSpeed, kSrcPcSpeed, kSrcPcHost, kSrcPcFast, kSrcDone };
 enum SettingRow { kSetFolder, kSetSource, kSetSources, kSetStart, kSetStart1, kSetLanguage, kSetWhole, kSetShelf, kSetCovers, kSetCases, kSetTheme, kSetDownload, kSetTransfer, kSetCap, kSetRescan, kSetDups, kSetFiles,
                   kSetRenderer, kSetFps, kSetEndless, kSetViews, kSetDump, kSetSounds, kSetMusic, kSetLabels, kSetProgress,
                   kSetOverlayKeys, kSetReturn, kSetLookEdit, kSetCoverForce, kSetCoverMatch, kSetCoverRegion, kSetCoverKind, kSetCoverQuality, kSetCoverBackgrounds, kSetSgdbKey,
@@ -802,6 +802,7 @@ void App::LoadSettings() {
     source_usb = Value(cfg, "source") == "usb";
     source_pc = Value(cfg, "source") == "pc";
     pc_host = Value(cfg, "pc_host");
+    pc_fast = Value(cfg, "pc_fast") == "on";
     // (the sources turned on: one in use from before is on)
     sources_known = !Value(cfg, "usb").empty() || !Value(cfg, "network").empty();
     use_usb = Value(cfg, "usb") == "on" || source_usb;
@@ -855,6 +856,7 @@ void App::SaveSettings() {
     }
     cfg["source"] = source_pc ? "pc" : source_usb ? "usb" : "sd";
     cfg["pc_host"] = pc_host;
+    cfg["pc_fast"] = pc_fast ? "on" : "off";
     if (sources_known) {
         cfg["usb"] = use_usb ? "on" : "off";
         cfg["network"] = use_net ? "on" : "off";
@@ -2701,6 +2703,9 @@ Request App::BuildLaunchRequest(const Game& game) const {
     const auto where = [&] { // (how the loader reaches the PC, or reads the drive)
         if (!game.net_host.empty()) {
             request.args += " \"pc=" + game.net_host + "\"";
+            if (pc_fast) {
+                request.args += " \"pc_fast=1\"";
+            }
         } else {
             unsigned urb = 0x1000, urbs = 4;
             Platform::UsbReadForm(urb, urbs);
@@ -7695,6 +7700,9 @@ std::vector<App::Row> App::SourcesRows() {
                          "time the games are listed. A types an address instead, like 192.168.0.67 (with :port after it when "
                          "the companion says another than 28380); typing auto leaves it to itself again.",
                          false});
+        add(kSrcPcFast, {"Fast PC reading", pc_fast ? "On" : "Off",
+                         "Reads ahead from the PC. Uses 4 MB of the game's memory. Game loader only.",
+                         true});
     }
     return rows;
 }
@@ -7730,6 +7738,11 @@ void App::ChangeSources(int id, int dir, bool press) {
                 StartUsbScan();
             }
         }
+        return;
+    case kSrcPcFast:
+        pc_fast = !pc_fast;
+        settings_changed = true;
+        Sound::Effect("toggle");
         return;
     case kSrcPcHost:
         if (press) {

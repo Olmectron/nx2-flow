@@ -21,11 +21,13 @@
 #include <unistd.h>
 #include <switch.h>
 
+#include "net_ahead.h"
 #include "remote.h"
 #include "spinlock.h"
 #include "usbms.h"
 
 void nx2_log(const char *fmt, ...);
+void *nx2_big_alloc(u64 size, int low);
 
 enum { NONE_THERE, USB, NET };
 static int kind;
@@ -48,12 +50,13 @@ void nx2_remote_setup(const char *host, u32 usb_urb, u32 usb_urbs, const char *h
     if (usb_urbs) urbs = usb_urbs;
     if (home) snprintf(card_home, sizeof card_home, "%s%s", strchr(home, ':') ? "" : "sdmc:", home);
 }
+static int fast;
+void nx2_remote_fast(void) { fast = 1; }
 const char *nx2_remote_card_home(void) { return card_home; }
 
 // ---------------------------------------------------------------- the PC
 #define PC_PORT 28380
-#define PIECE 0x40000u
-enum { OP_OPEN = 1, OP_READ = 2, OP_LIST = 3 };
+enum { OP_OPEN = 1, OP_LIST = 3 };
 typedef struct {
     char magic[4];
     u32 operation;
@@ -90,9 +93,21 @@ static int recv_all(void *b, size_t n) {
     }
     return 0;
 }
+static NetAhead net;
 static void net_drop(void) {
     if (sock >= 0) close(sock);
     sock = -1, net_file = -1;
+    na_reset(&net);
+}
+static int ahead_send(void *ctx, const void *b, size_t n) { return (void)ctx, send_all(b, n); }
+static long ahead_recv(void *ctx, void *b, size_t n) {
+    (void)ctx;
+    const ssize_t k = recv(sock, b, n, 0);
+    if (k <= 0) {
+        static u32 told;
+        if (told++ < 20) nx2_log("[remote] recv of %u bytes: %d, errno %d\n", (u64)n, (s64)k, (s64)(k ? errno : 0));
+    }
+    return (long)k;
 }
 static int net_connect(void) {
     net_drop();
@@ -114,6 +129,10 @@ static int net_connect(void) {
 // one request and its reply's head: 0, or -1 (the connection dropped when it broke)
 static int net_exchange(u32 op, u64 offset, u32 size, const char *path, NetReply *reply) {
     if (sock < 0) return -1;
+    if (na_drain(&net)) {
+        net_drop();
+        return -1;
+    }
     const NetRequest q = {{'N', 'X', 'N', '1'}, op, offset, size, 0};
     if (send_all(&q, sizeof q) || (path && send_all(path, strlen(path))) || recv_all(reply, sizeof *reply) || memcmp(reply->magic, "NXN1", 4)) {
         net_drop();
@@ -127,21 +146,21 @@ static int net_open(int file) {
     rf[file].size = r.size, net_file = file;
     return 0;
 }
-static u8 net_piece[PIECE] __attribute__((aligned(0x1000)));
+static u8 net_piece[NA_BLOCK] __attribute__((aligned(0x1000)));
 static int net_read_once(int file, u64 at, u8 *to, u64 size) {
     if (sock < 0 && net_connect()) return -1;
     if (net_file != file && net_open(file)) return -1;
-    while (size) {
-        const u32 n = size > PIECE ? PIECE : (u32)size;
-        NetReply r;
-        if (net_exchange(OP_READ, at, n, NULL, &r) || r.size != n || recv_all(net_piece, n)) {
-            net_drop();
-            return -1;
-        }
-        memcpy(to, net_piece, n);
-        at += n, to += n, size -= n;
+    if (na_read(&net, file, rf[file].size, at, to, size)) {
+        net_drop();
+        return -1;
     }
     return 0;
+}
+static void net_setup(void) {
+    net.send = ahead_send, net.recv = ahead_recv, net.bounce = net_piece;
+    net.ring = fast ? nx2_big_alloc(NA_BLOCKS * NA_BLOCK, 1) : NULL;
+    na_reset(&net);
+    nx2_log("[remote] fast reading of the PC: %s\n", net.ring ? "on" : fast ? "no memory for it" : "off");
 }
 
 // ---------------------------------------------------------------- the jobs, on the thread
@@ -174,7 +193,7 @@ static void wait_past(u32 *count, u32 was) {
 static u32 job_lock;
 static Thread worker;
 static int worker_up;
-static u64 reads, read_bytes, failures;
+static u64 reads, read_bytes, failures, read_ticks, told_bytes;
 
 static void usb_entry(const char *name, int is_dir, u64 size, void *ctx) {
     (void)ctx;
@@ -231,15 +250,22 @@ static void do_job(void) {
         if (job.file < 0 || job.file >= nrf) return;
         if (kind == USB) job.rc = usbms_image_read(rf[job.file].image, job.at, job.to, job.size) ? -1 : 0;
         else {
+            const u64 began = armGetSystemTick();
             job.rc = net_read_once(job.file, job.at, job.to, job.size);
             if (job.rc) {  // (once more on a new connection: a PC's network may drop one now and then)
                 svcSleepThread(200000000ll);
                 job.rc = net_read_once(job.file, job.at, job.to, job.size);
             }
+            read_ticks += armGetSystemTick() - began;
         }
         reads++;
         if (job.rc) failures++;
         else read_bytes += job.size;
+        if (kind == NET && read_bytes - told_bytes >= (256u << 20)) {
+            const u64 ms = armTicksToNs(read_ticks) / 1000000;
+            told_bytes = read_bytes;
+            nx2_log("[remote] %u MB in %u reads, %u ms waited for, %u MB of it read ahead\n", read_bytes >> 20, reads, ms, net.from_ring >> 20);
+        }
         if (job.rc && failures <= 20)
             nx2_log("[remote] a read of %s failed: %x bytes at %x (%s)\n", rf[job.file].path, job.size, job.at, kind == USB ? usbms_error() : "the PC");
     } else if (job.op == JOB_LIST) {
@@ -250,6 +276,11 @@ static void do_job(void) {
 static void work(void *arg) {
     (void)arg;
     for (u32 done = 0;; done++) {
+        while (kind == NET && sock >= 0 && __atomic_load_n(&jobs_given, __ATOMIC_SEQ_CST) == done) {
+            const int more = na_idle(&net, net_file);
+            if (more < 0) net_drop();
+            if (more <= 0) break;
+        }
         wait_past(&jobs_given, done);
         if (job.op == JOB_END) return;
         do_job();
@@ -309,6 +340,7 @@ int nx2_remote_start(const char *path) {
             nx2_log("[remote] the console's network can't be used from here\n");
             return -1;
         }
+        net_setup();
         if (net_connect()) {
             nx2_log("[remote] the PC at %s doesn't answer: is the companion serving games, on the console's network?\n", pc_host);
             return -1;

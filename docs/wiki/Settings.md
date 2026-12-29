@@ -50,6 +50,7 @@ The first category: one row for each view, with its folders of games, its layout
 | USB drive speed | A | (USB drive on) What the drive was measured at when its games were listed, and what games that is enough for. **A** measures again. |
 | PC speed | A | (PC on) The same, for the PC. |
 | PC address | Found by itself, or typed | (PC on) The PC that serves games. Left to itself, the console asks the network which PC is serving. **A** types an address (`auto` leaves it to itself again). |
+| Fast PC reading | On, Off | (PC on, game loader) Reads ahead from the PC. Uses 4 MB of the game's memory. |
 
 Both are **highly experimental** (from 0.7.0). The game loader reads them with any kaiHEN (0.8.0); LayeredFS needs the nx2
 fork's kaiHEN files on the card. See [Games from a USB drive](Games-from-a-USB-drive.md) and

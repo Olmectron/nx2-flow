@@ -226,6 +226,7 @@ argv[1]   usb:/<folder>  or  net:/<folder>              (the folder with romfs.b
           usb:/<file>    or  net:/<file>                (a .nup, .nsp or .xci; one file, or a folder of its name with the parts)
 argv[2..] home=sdmc:/nx2-flow/usb/<name>              (its folder on the card: info.txt, control.nacp, and exefs/ when the drive has none)
           pc=<address:port>                            (net: only; a private address)
+          pc_fast=1                                    (net: only; two requests at a time, and up to 4 MB read ahead)
           usb_urb=<bytes>  usb_urbs=<count>            (usb: only; the read form the menu measured, 4096 and 4 when absent)
 ```
 
