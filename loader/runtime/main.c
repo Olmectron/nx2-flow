@@ -285,6 +285,7 @@ int main(int argc, char **argv) {
         if (!strncmp(argv[k], "by=", 3)) by = argv[k] + 3;
         if (!strncmp(argv[k], "pc=", 3)) pc = argv[k] + 3;
         if (!strncmp(argv[k], "home=", 5)) home = argv[k] + 5;
+        if (!strcmp(argv[k], "pc_fast=1")) nx2_remote_fast();
         if (!strncmp(argv[k], "usb_urb=", 8)) usb_urb = (u32)strtoul(argv[k] + 8, NULL, 0);
         if (!strncmp(argv[k], "usb_urbs=", 9)) usb_urbs = (u32)strtoul(argv[k] + 9, NULL, 0);
     }

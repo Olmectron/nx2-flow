@@ -413,6 +413,7 @@ private:
     // it by Wi-Fi, with pc_bars of signal)
     bool source_pc{};
     std::string pc_host, pc_found;
+    bool pc_fast{};
     bool pc_wifi{};
     unsigned pc_bars{};
     int Source() const { return source_pc ? 2 : source_usb ? 1 : 0; }

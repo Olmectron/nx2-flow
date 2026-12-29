@@ -50,6 +50,12 @@ jobs:
           gcc -O2 -Wall -Wextra -o /tmp/xmod_test loader/tests/xmod_test.c
           /tmp/xmod_test
 
+      - name: Test the reads asked ahead of a PC
+        working-directory: loader/tests
+        run: |
+          gcc -O2 -Wall -Wextra -o /tmp/net_ahead_test net_ahead_test.c
+          /tmp/net_ahead_test
+
   host-tests-sanitized:
     name: Host tests (address + undefined sanitizers)
     runs-on: ubuntu-latest
@@ -106,3 +112,11 @@ jobs:
         run: |
           gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -o /tmp/xmod_test loader/tests/xmod_test.c
           /tmp/xmod_test
+
+      - name: Test the reads asked ahead of a PC (sanitized)
+        working-directory: loader/tests
+        env:
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -o /tmp/net_ahead_test net_ahead_test.c
+          /tmp/net_ahead_test
