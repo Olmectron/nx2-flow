@@ -22,7 +22,6 @@ mod imp {
     type EGLBoolean = u32;
     type NWindow = c_void;
 
-    const APPLET_OPERATION_MODE_CONSOLE: AppletOperationMode = 1;
     const PSM_CHARGER_TYPE_UNCONNECTED: PsmChargerType = 0;
 
     const EGL_FALSE: EGLBoolean = 0;
@@ -68,6 +67,13 @@ mod imp {
             docked_height: u32,
         ) -> ResultCode;
         fn nwindowGetDimensions(nw: *mut NWindow, out_w: *mut u32, out_h: *mut u32) -> ResultCode;
+        fn nwindowSetCrop(
+            nw: *mut NWindow,
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+        ) -> ResultCode;
         fn appletGetOperationMode() -> AppletOperationMode;
         fn psmInitialize() -> ResultCode;
         fn psmExit();
@@ -216,6 +222,7 @@ mod imp {
         ctx: EGLContext,
         win_w: u32,
         win_h: u32,
+        op_mode: AppletOperationMode,
         pub cur_w: u32,
         pub cur_h: u32,
         psm_ready: bool,
@@ -262,10 +269,18 @@ mod imp {
                     let _ = eglTerminate(display);
                     return None;
                 }
-                let _ = nwindowSetModeDimensions(win, 1920, 1080, 1920, 1080);
+                let op_mode = appletGetOperationMode();
+                // 0x0 docked asks libounce for the TV output setting (720p/1080p/1440p/2160p)
+                // and updates automatically on hot-dock/undock and TV resolution changes.
+                let _ = nwindowSetModeDimensions(win, 1920, 1080, 0, 0);
+                let _ = nwindowSetCrop(win, 0, 0, 0, 0);
                 let mut win_w = 1920u32;
                 let mut win_h = 1080u32;
                 let _ = nwindowGetDimensions(win, &mut win_w, &mut win_h);
+                if win_w < 640 || win_h < 360 {
+                    let _ = nwindowSetModeDimensions(win, 1920, 1080, 1920, 1080);
+                    let _ = nwindowGetDimensions(win, &mut win_w, &mut win_h);
+                }
 
                 let surface = eglCreateWindowSurface(display, cfg, win, null());
                 if surface == EGL_NO_SURFACE {
@@ -311,6 +326,7 @@ mod imp {
                     ctx,
                     win_w,
                     win_h,
+                    op_mode,
                     cur_w,
                     cur_h,
                     psm_ready,
@@ -322,17 +338,28 @@ mod imp {
             unsafe {
                 let mut nw_w = self.win_w;
                 let mut nw_h = self.win_h;
-                if r_succeeded(nwindowGetDimensions(self.win, &mut nw_w, &mut nw_h))
-                    && nw_w > 0
-                    && nw_h > 0
-                    && (nw_w != self.win_w || nw_h != self.win_h)
-                {
-                    if appletGetOperationMode() == APPLET_OPERATION_MODE_CONSOLE
-                        && (nw_w < 1920 || nw_h < 1080)
-                    {
+                let _ = nwindowGetDimensions(self.win, &mut nw_w, &mut nw_h);
+                let op_mode = appletGetOperationMode();
+                let mut sw: EGLint = self.cur_w as EGLint;
+                let mut sh: EGLint = self.cur_h as EGLint;
+                let _ = eglQuerySurface(self.display, self.surface, EGL_WIDTH, &mut sw);
+                let _ = eglQuerySurface(self.display, self.surface, EGL_HEIGHT, &mut sh);
+
+                let win_changed = nw_w > 0 && nw_h > 0 && (nw_w != self.win_w || nw_h != self.win_h);
+                let surf_mismatch = sw > 0 && sh > 0 && (sw as u32 != self.cur_w || sh as u32 != self.cur_h);
+                let mode_changed = op_mode != self.op_mode && nw_w > 0 && nw_h > 0 && (nw_w != self.cur_w || nw_h != self.cur_h);
+
+                if win_changed || surf_mismatch || mode_changed {
+                    if nw_w < 640 || nw_h < 360 {
                         let _ = nwindowSetModeDimensions(self.win, 1920, 1080, 1920, 1080);
                         let _ = nwindowGetDimensions(self.win, &mut nw_w, &mut nw_h);
+                        if nw_w < 640 || nw_h < 360 {
+                            nw_w = 1920;
+                            nw_h = 1080;
+                        }
                     }
+                    glFinish();
+                    let _ = nwindowSetCrop(self.win, 0, 0, 0, 0);
                     let _ = eglMakeCurrent(
                         self.display,
                         EGL_NO_SURFACE,
@@ -348,6 +375,7 @@ mod imp {
                     let _ = eglSwapInterval(self.display, 1);
                     self.win_w = nw_w;
                     self.win_h = nw_h;
+                    self.op_mode = op_mode;
                     self.cur_w = nw_w;
                     self.cur_h = nw_h;
                     let mut rsw: EGLint = 0;
@@ -361,6 +389,8 @@ mod imp {
                         self.cur_w = rsw as u32;
                         self.cur_h = rsh as u32;
                     }
+                } else if op_mode != self.op_mode {
+                    self.op_mode = op_mode;
                 }
                 true
             }

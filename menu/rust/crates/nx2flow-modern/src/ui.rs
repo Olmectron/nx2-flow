@@ -274,6 +274,8 @@ pub struct SysStatus {
     pub battery_pct: i32,
     pub charging: bool,
     pub clock: [u8; 8],
+    pub fb_w: u32,
+    pub fb_h: u32,
 }
 
 impl Default for SysStatus {
@@ -282,6 +284,8 @@ impl Default for SysStatus {
             battery_pct: -1,
             charging: false,
             clock: [0; 8],
+            fb_w: 0,
+            fb_h: 0,
         }
     }
 }
@@ -656,7 +660,11 @@ impl<'a> UiCtx<'a> {
 
     fn draw_top_status_pill(&mut self, right_x: f32, y: f32, h: f32) -> f32 {
         let fps_str = if self.theme.show_fps != 0 {
-            format!("{} fps", (self.theme.fps + 0.5) as i32)
+            if self.sys.fb_h > 0 {
+                format!("{} fps · {}p", (self.theme.fps + 0.5) as i32, self.sys.fb_h)
+            } else {
+                format!("{} fps", (self.theme.fps + 0.5) as i32)
+            }
         } else {
             String::new()
         };

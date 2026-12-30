@@ -289,7 +289,7 @@ std::uint64_t EnsureHeroTexture(const std::string& hero_path, int& upload_budget
         return 0;
     }
     SwitchFrontend::Ui::Image img;
-    if (!Images::LoadFile(OnCard(hero_path), img, 1280) || img.Empty()) {
+    if (!Images::LoadFile(OnCard(hero_path), img, 1920) || img.Empty()) {
         return 0;
     }
     const std::uint64_t uploaded = EnsureImageTexture(tag, img.px, img.w, img.h, false, false, upload_budget);

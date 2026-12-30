@@ -107,6 +107,30 @@ pub fn is_logo(ch: char) -> bool {
     LOGOS.iter().any(|l| l.ch == ch)
 }
 
+/// The pixel dimensions `(width, height)` of the logo `ch` at `size` pixels without decoding or rasterizing it.
+pub fn dimensions(ch: char, size: f32) -> Option<(usize, usize)> {
+    let logo = LOGOS.iter().find(|l| l.ch == ch)?;
+    let (sw, sh) = png_dimensions(logo.png)?;
+    if sw == 0 || sh == 0 {
+        return None;
+    }
+    let height = ((size * logo.height) + 0.5) as usize;
+    let height = height.clamp(1, sh);
+    let width = ((sw * height) as f32 / sh as f32 + 0.5) as usize;
+    let width = width.max(1);
+    Some((width, height))
+}
+
+fn png_dimensions(png: &[u8]) -> Option<(usize, usize)> {
+    const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if png.len() < 24 || png[0..8] != SIG || &png[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]) as usize;
+    let h = u32::from_be_bytes([png[20], png[21], png[22], png[23]]) as usize;
+    Some((w, h))
+}
+
 /// The logo of `ch` for a font of `size` pixels. `None` when `ch` is no logo or its image cannot be read.
 pub fn rasterize(ch: char, size: f32) -> Option<LogoBitmap> {
     let logo = LOGOS.iter().find(|l| l.ch == ch)?;
@@ -165,6 +189,7 @@ mod tests {
         for logo in &LOGOS {
             let img = RgbaImage::decode_png(logo.png).expect("logo image decodes");
             let glyph = rasterize(logo.ch, 20.0).expect("logo rasterizes");
+            assert_eq!(dimensions(logo.ch, 20.0), Some((glyph.width, glyph.height)));
             assert_eq!(glyph.coverage.len(), glyph.width * glyph.height);
             let want = img.width as f32 / img.height as f32;
             let got = glyph.width as f32 / glyph.height as f32;
@@ -183,6 +208,7 @@ mod tests {
         assert!(is_logo(GBA));
         assert!(!is_logo('A'));
         assert!(rasterize('A', 20.0).is_none());
+        assert!(dimensions('A', 20.0).is_none());
     }
 
     #[test]

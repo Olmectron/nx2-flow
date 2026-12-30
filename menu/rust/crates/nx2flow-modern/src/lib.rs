@@ -304,6 +304,8 @@ mod modern_rt {
             gl.reserve_texture_slots(TOTAL_TEXTURE_SLOTS);
             let fonts = FontAtlas::new();
             let (pct, charging, clock) = egl.read_system_status();
+            let fb_w = egl.cur_w;
+            let fb_h = egl.cur_h;
             *slot = Some(Box::new(ModernRuntime {
                 egl,
                 gl,
@@ -315,6 +317,8 @@ mod modern_rt {
                     battery_pct: pct,
                     charging,
                     clock,
+                    fb_w,
+                    fb_h,
                 },
                 last_sys_poll: -10.0,
             }));
@@ -382,8 +386,13 @@ mod modern_rt {
                 battery_pct: pct,
                 charging,
                 clock,
+                fb_w: rt.egl.cur_w,
+                fb_h: rt.egl.cur_h,
             };
             rt.last_sys_poll = theme_ref.time_sec;
+        } else {
+            rt.sys.fb_w = rt.egl.cur_w;
+            rt.sys.fb_h = rt.egl.cur_h;
         }
         let mtp = read_mtp_status();
         let mut ctx = crate::ui::UiCtx::new(

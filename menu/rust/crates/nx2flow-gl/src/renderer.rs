@@ -73,6 +73,9 @@ pub struct GlRenderer {
     blur_fbo: [GLuint; 2],
     blur_tex: [GLuint; 2],
     last_blur_src: Option<GLuint>,
+
+    last_dpi: f32,
+    atlas_full_upload: bool,
 }
 
 impl GlRenderer {
@@ -187,6 +190,8 @@ impl GlRenderer {
                 blur_fbo,
                 blur_tex,
                 last_blur_src: None,
+                last_dpi: 0.0,
+                atlas_full_upload: false,
             }
         }
     }
@@ -418,16 +423,25 @@ impl GlRenderer {
             (gl.clear_color)(0x0E as f32 / 255.0, 0x0E as f32 / 255.0, 0x0F as f32 / 255.0, 1.0);
             (gl.clear)(GL_COLOR_BUFFER_BIT);
 
-            let dpi = (fb_height as f32 / dl.height.max(1.0)).clamp(1.0, 2.0);
-            let aa = (0.55 / dpi).clamp(0.25, 0.75);
+            let vp = compute_viewport(fb_width, fb_height, dl.width, dl.height);
+            let (dpi, aa) = compute_dpi_and_aa(vp.3, dl.height);
+            if self.last_dpi > 0.0 && (dpi - self.last_dpi).abs() > 0.02 {
+                fonts.clear();
+                self.atlas_full_upload = true;
+                self.last_blur_src = None;
+            }
+            self.last_dpi = dpi;
+            (gl.viewport)(vp.0, vp.1, vp.2, vp.3);
 
             // Ensure glyphs are rasterized at native DPI before uploading atlas
             for cmd in &dl.cmds {
                 if let DrawCmd::Text { text, size, tracking, weight, max_width, max_lines, .. } = cmd {
                     let lines = if *max_lines > 1 && *max_width > 1.0 {
-                        fonts.layout_lines(text, *size, *tracking, *weight, *max_width, *max_lines)
-                    } else if *max_width > 1.0 && fonts.measure_line(text, *size, *tracking, *weight) > *max_width {
-                        fonts.layout_lines(text, *size, *tracking, *weight, *max_width, 1)
+                        fonts.layout_lines_at_dpi(text, *size, *tracking, *weight, *max_width, *max_lines, dpi)
+                    } else if *max_width > 1.0
+                        && fonts.measure_line_at_dpi(text, *size, *tracking, *weight, dpi) > *max_width
+                    {
+                        fonts.layout_lines_at_dpi(text, *size, *tracking, *weight, *max_width, 1, dpi)
                     } else {
                         vec![text.clone()]
                     };
@@ -441,7 +455,12 @@ impl GlRenderer {
             }
 
             if fonts.dirty {
-                let upload_h = fonts.used_height().max(1) as GLsizei;
+                let upload_h = if self.atlas_full_upload {
+                    self.atlas_full_upload = false;
+                    ATLAS_SIZE as GLsizei
+                } else {
+                    fonts.used_height().max(1) as GLsizei
+                };
                 (gl.bind_texture)(GL_TEXTURE_2D, self.atlas_tex);
                 (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
                 let fmt = if gl.is_gles { GL_ALPHA } else { GL_RED };
@@ -459,8 +478,8 @@ impl GlRenderer {
                 fonts.dirty = false;
             }
 
-            let sx = fb_width as f32 / dl.width.max(1.0);
-            let sy = fb_height as f32 / dl.height.max(1.0);
+            let sx = vp.2 as f32 / dl.width.max(1.0);
+            let sy = vp.3 as f32 / dl.height.max(1.0);
             let mut clip_stack: Vec<Rect> = Vec::new();
 
             for cmd in &dl.cmds {
@@ -468,12 +487,12 @@ impl GlRenderer {
                     DrawCmd::PushClip(r) => {
                         clip_stack.push(*r);
                         (gl.enable)(GL_SCISSOR_TEST);
-                        apply_scissor(&gl, *r, sx, sy, fb_height);
+                        apply_scissor(&gl, *r, vp, dl.width, dl.height);
                     }
                     DrawCmd::PopClip => {
                         clip_stack.pop();
                         if let Some(r) = clip_stack.last() {
-                            apply_scissor(&gl, *r, sx, sy, fb_height);
+                            apply_scissor(&gl, *r, vp, dl.width, dl.height);
                         } else {
                             (gl.disable)(GL_SCISSOR_TEST);
                         }
@@ -521,9 +540,9 @@ impl GlRenderer {
                                 *rect,
                                 *darken,
                                 *opacity,
-                                fb_width,
-                                fb_height,
+                                vp,
                                 default_fbo,
+                                !clip_stack.is_empty(),
                             );
                         }
                     }
@@ -706,12 +725,15 @@ impl GlRenderer {
         rect: Rect,
         darken: f32,
         opacity: f32,
-        fb_width: i32,
-        fb_height: i32,
+        vp: (i32, i32, i32, i32),
         default_fbo: GLuint,
+        restore_scissor: bool,
     ) {
         let gl = &self.gl;
         if self.last_blur_src != Some(src_tex) {
+            if restore_scissor {
+                (gl.disable)(GL_SCISSOR_TEST);
+            }
             (gl.disable)(GL_BLEND);
             (gl.viewport)(0, 0, BLUR_W, BLUR_H);
             (gl.use_program)(self.prog_blur.id);
@@ -764,8 +786,11 @@ impl GlRenderer {
             }
 
             (gl.bind_framebuffer)(GL_FRAMEBUFFER, default_fbo);
-            (gl.viewport)(0, 0, fb_width, fb_height);
+            (gl.viewport)(vp.0, vp.1, vp.2, vp.3);
             (gl.enable)(GL_BLEND);
+            if restore_scissor {
+                (gl.enable)(GL_SCISSOR_TEST);
+            }
             self.last_blur_src = Some(src_tex);
         }
 
@@ -813,9 +838,9 @@ impl GlRenderer {
             return;
         }
         let lines = if max_lines > 1 && max_width > 1.0 {
-            fonts.layout_lines(text, size, tracking, weight, max_width, max_lines)
-        } else if max_width > 1.0 && fonts.measure_line(text, size, tracking, weight) > max_width {
-            fonts.layout_lines(text, size, tracking, weight, max_width, 1)
+            fonts.layout_lines_at_dpi(text, size, tracking, weight, max_width, max_lines, dpi)
+        } else if max_width > 1.0 && fonts.measure_line_at_dpi(text, size, tracking, weight, dpi) > max_width {
+            fonts.layout_lines_at_dpi(text, size, tracking, weight, max_width, 1, dpi)
         } else {
             vec![alloc::string::String::from(text)]
         };
@@ -826,7 +851,7 @@ impl GlRenderer {
         let rsize = size * dpi;
 
         for line in &lines {
-            let line_w = fonts.measure_line(line, size, tracking, weight);
+            let line_w = fonts.measure_line_at_dpi(line, size, tracking, weight, dpi);
             let mut cur_x = match align {
                 TextAlign::Left => x,
                 TextAlign::Center => {
@@ -895,10 +920,107 @@ fn snap_px(v: f32, dpi: f32) -> f32 {
     r / dpi
 }
 
-unsafe fn apply_scissor(gl: &GlApi, r: Rect, sx: f32, sy: f32, fb_height: i32) {
-    let sc_x = (r.x * sx + 0.5) as GLint;
-    let sc_w = (r.w * sx + 0.5) as GLsizei;
-    let sc_h = (r.h * sy + 0.5) as GLsizei;
-    let sc_y = fb_height - ((r.y + r.h) * sy + 0.5) as GLint;
-    (gl.scissor)(sc_x.max(0), sc_y.max(0), sc_w.max(0), sc_h.max(0));
+/// Computes a centered aspect-preserving viewport `(vp_x, vp_y, vp_w, vp_h)` in GL bottom-left coords.
+/// Standard 16:9 modes (720p/1080p/1440p/2160p) fill the entire framebuffer with zero letterboxing.
+pub fn compute_viewport(fb_width: i32, fb_height: i32, dl_width: f32, dl_height: f32) -> (i32, i32, i32, i32) {
+    let fw = fb_width.max(1);
+    let fh = fb_height.max(1);
+    let target_aspect = dl_width.max(1.0) / dl_height.max(1.0);
+    let fb_aspect = fw as f32 / fh as f32;
+    if ((fb_aspect - target_aspect).abs() / target_aspect) <= 0.005 {
+        return (0, 0, fw, fh);
+    }
+    if fb_aspect > target_aspect {
+        // Wider than 16:9 (e.g. 21:9): pillarbox
+        let vp_w = ((fh as f32 * target_aspect) + 0.5) as i32;
+        let vp_w = vp_w.clamp(1, fw);
+        let vp_x = (fw - vp_w) / 2;
+        (vp_x, 0, vp_w, fh)
+    } else {
+        // Taller than 16:9 (e.g. 16:10): letterbox
+        let vp_h = ((fw as f32 / target_aspect) + 0.5) as i32;
+        let vp_h = vp_h.clamp(1, fh);
+        let vp_y = (fh - vp_h) / 2;
+        (0, vp_y, fw, vp_h)
+    }
+}
+
+/// Computes glyph oversampling DPI and SDF anti-aliasing width for the active viewport height.
+pub fn compute_dpi_and_aa(vp_height: i32, dl_height: f32) -> (f32, f32) {
+    let dpi = (vp_height.max(1) as f32 / dl_height.max(1.0)).clamp(0.75, 2.5);
+    let aa = (0.55 / dpi).clamp(0.18, 0.90);
+    (dpi, aa)
+}
+
+/// Maps a logical clip `Rect` into GL bottom-left scissor coordinates inside `vp = (vp_x, vp_y, vp_w, vp_h)`.
+pub fn compute_scissor_rect(r: Rect, vp: (i32, i32, i32, i32), dl_w: f32, dl_h: f32) -> (i32, i32, i32, i32) {
+    let (vp_x, vp_y, vp_w, vp_h) = vp;
+    let sx = vp_w as f32 / dl_w.max(1.0);
+    let sy = vp_h as f32 / dl_h.max(1.0);
+    let sc_x = vp_x + (r.x * sx + 0.5) as i32;
+    let sc_w = (r.w * sx + 0.5) as i32;
+    let sc_h = (r.h * sy + 0.5) as i32;
+    let sc_y = vp_y + vp_h - ((r.y + r.h) * sy + 0.5) as i32;
+    (sc_x.max(0), sc_y.max(0), sc_w.max(0), sc_h.max(0))
+}
+
+unsafe fn apply_scissor(gl: &GlApi, r: Rect, vp: (i32, i32, i32, i32), dl_w: f32, dl_h: f32) {
+    let (sc_x, sc_y, sc_w, sc_h) = compute_scissor_rect(r, vp, dl_w, dl_h);
+    (gl.scissor)(sc_x, sc_y, sc_w, sc_h);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_fills_standard_16_by_9_modes() {
+        for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            assert_eq!(compute_viewport(w, h, 1600.0, 900.0), (0, 0, w, h));
+        }
+    }
+
+    #[test]
+    fn viewport_preserves_aspect_on_16_10_and_21_9() {
+        // 16:10 (1920x1200) -> centered 1920x1080 letterbox
+        let vp_1610 = compute_viewport(1920, 1200, 1600.0, 900.0);
+        assert_eq!(vp_1610, (0, 60, 1920, 1080));
+
+        // 21:9 (3440x1440) -> centered 2560x1440 pillarbox
+        let vp_219 = compute_viewport(3440, 1440, 1600.0, 900.0);
+        assert_eq!(vp_219, (440, 0, 2560, 1440));
+    }
+
+    #[test]
+    fn dpi_and_aa_scale_from_720p_to_4k() {
+        let (d720, a720) = compute_dpi_and_aa(720, 900.0);
+        let (d1080, a1080) = compute_dpi_and_aa(1080, 900.0);
+        let (d1440, a1440) = compute_dpi_and_aa(1440, 900.0);
+        let (d2160, a2160) = compute_dpi_and_aa(2160, 900.0);
+
+        assert!((d720 - 0.8).abs() < 0.001);
+        assert!((d1080 - 1.2).abs() < 0.001);
+        assert!((d1440 - 1.6).abs() < 0.001);
+        assert!((d2160 - 2.4).abs() < 0.001);
+        assert!(a720 > a1080 && a1080 > a1440 && a1440 > a2160);
+        assert!(a2160 >= 0.18 && a2160 < 0.25);
+    }
+
+    #[test]
+    fn scissor_rect_maps_correctly_with_and_without_offsets() {
+        // Full 4K (3840x2160)
+        let r = Rect::new(0.0, 0.0, 1600.0, 900.0);
+        assert_eq!(compute_scissor_rect(r, (0, 0, 3840, 2160), 1600.0, 900.0), (0, 0, 3840, 2160));
+
+        // 16:10 letterbox (0, 60, 1920, 1080)
+        assert_eq!(compute_scissor_rect(r, (0, 60, 1920, 1080), 1600.0, 900.0), (0, 60, 1920, 1080));
+        let top_band = Rect::new(100.0, 0.0, 400.0, 200.0);
+        assert_eq!(
+            compute_scissor_rect(top_band, (0, 60, 1920, 1080), 1600.0, 900.0),
+            (120, 60 + 1080 - 240, 480, 240)
+        );
+
+        // 21:9 pillarbox (440, 0, 2560, 1440)
+        assert_eq!(compute_scissor_rect(r, (440, 0, 2560, 1440), 1600.0, 900.0), (440, 0, 2560, 1440));
+    }
 }

@@ -56,7 +56,7 @@ pub fn rect_fs(gles: bool) -> String {
            vec2 px = (v_uv - 0.5) * u_size;\n\
            float r = min(u_radius, min(u_size.x, u_size.y) * 0.5);\n\
            float d = sd_round_box(px, u_size * 0.5, r);\n\
-           float aa = max(u_aa, 0.25);\n\
+           float aa = max(u_aa, 0.18);\n\
            float outer_a = 1.0 - smoothstep(-aa, aa, d);\n\
            vec4 col = u_fill;\n\
            if (u_border > 0.01) {{\n\
@@ -91,7 +91,7 @@ pub fn grad_fs(gles: bool) -> String {
            vec2 px = (v_uv - 0.5) * u_size;\n\
            float r = min(u_radius, min(u_size.x, u_size.y) * 0.5);\n\
            float d = sd_round_box(px, u_size * 0.5, r);\n\
-           float aa = max(u_aa, 0.25);\n\
+           float aa = max(u_aa, 0.18);\n\
            float a = 1.0 - smoothstep(-aa, aa, d);\n\
            float t = u_diag > 0.5 ? clamp(v_uv.x * 0.55 + v_uv.y * 0.45, 0.0, 1.0) : v_uv.y;\n\
            vec4 col = mix(u_top, u_bot, t);\n\
@@ -201,7 +201,7 @@ pub fn image_fs(gles: bool) -> String {
              vec2 px = (v_uv - 0.5) * u_size;\n\
              float r = min(u_radius, min(u_size.x, u_size.y) * 0.5);\n\
              float d = sd_round_box(px, u_size * 0.5, r);\n\
-             float aa = max(u_aa, 0.25);\n\
+             float aa = max(u_aa, 0.18);\n\
              a *= 1.0 - smoothstep(-aa, aa, d);\n\
            }}\n\
            {out} = vec4(rgb, a);\n\
