@@ -10,6 +10,19 @@
 
 On a **Switch 1 with Atmosphère** the same menu is called **nxflow** (`0.9+`): see [On a Switch 1](#on-a-switch-1-nxflow).
 
+![nx2-flow Modern 1080p Cover Flow](docs/images/modern-coverflow.png)
+
+<sub>Native 1080p Rust GLES2 Modern UI (default on Switch 2). The demo titles and figures shown in the modern screenshots are fictional.</sub>
+
+| | | |
+|:-:|:-:|:-:|
+| [![Cover Flow](docs/images/thumbs/modern-coverflow.jpg)](docs/images/modern-coverflow.png)<br>Cover Flow (vertical art) | [![Grid](docs/images/thumbs/modern-grid.jpg)](docs/images/modern-grid.png)<br>Grid (6×3 icon wall) | [![Compact](docs/images/thumbs/modern-compact.jpg)](docs/images/modern-compact.png)<br>Compact (6×4 + info sidebar) |
+| [![Docket](docs/images/thumbs/modern-docket.jpg)](docs/images/modern-docket.png)<br>Docket (dock + technical inspector) | [![List Detail](docs/images/thumbs/modern-list.jpg)](docs/images/modern-list.png)<br>List Detail (10-row + preview) | [![Appearance Studio](docs/images/thumbs/modern-appearance.jpg)](docs/images/modern-appearance.png)<br>Appearance & Layout Studio |
+| [![USB 3.0 MTP Transfer Hub](docs/images/thumbs/modern-transfer-mtp.jpg)](docs/images/modern-transfer-mtp.png)<br>Transfer Hub (USB 3.0 MTP + Wi-Fi) | | |
+
+<details>
+<summary>Classic renderer styles (26 built-in styles)</summary>
+
 ![nx2-flow default shelf view](docs/shelf.jpg)
 
 | | | |
@@ -18,6 +31,8 @@ On a **Switch 1 with Atmosphère** the same menu is called **nxflow** (`0.9+`): 
 | [![Boxes](docs/images/thumbs/boxes.jpg)](docs/images/boxes.png)<br>Boxes | [![Cartridges](docs/images/thumbs/cartridges.jpg)](docs/images/cartridges.png)<br>Cartridges | [![Super](docs/images/thumbs/super.jpg)](docs/images/super.png)<br>Super |
 | [![Details](docs/images/thumbs/details.jpg)](docs/images/details.png)<br>Details | [![Pastel](docs/images/thumbs/pastel.jpg)](docs/images/pastel.png)<br>Pastel | [![Cards](docs/images/thumbs/cards.jpg)](docs/images/cards.png)<br>Cards |
 | [![Open folder](docs/images/thumbs/folder-open.jpg)](docs/images/folder-open.png)<br>Folders | [![Styles menu](docs/images/thumbs/styles-screen.jpg)](docs/images/styles-screen.png)<br>Styles | [![Joy-Con 2 pointer](docs/images/thumbs/pointer.jpg)](docs/images/pointer.png)<br>Joy-Con 2 Pointer |
+
+</details>
 
 > [!IMPORTANT]
 > **Since 0.9.1 (pre-release) the game loader is the default for every game, Switch 2 games too.** You only need LayeredFS if a game fails with the game loader: press **X** on it and set **Start with** to *LayeredFS*. Saves made through LayeredFS are kept, and the menu offers to copy them the first time.
@@ -51,9 +66,40 @@ On a **Switch 1 with Atmosphère** the same menu is called **nxflow** (`0.9+`): 
 /nx2-flow/covers/                Cover art (<title-id>.jpg), yours or downloaded
 /nx2-flow/backgrounds/           Background pictures (<title-id>.jpg or .png)
 /nx2-flow/plugins/               Plugins for other programs' games (.ini)
-/nx2-flow/styles/                Custom themes (style.json + layout.js)
+/nx2-flow/themes/                Modern UI theme packs (<id>/theme.json + optional wallpaper)
+/nx2-flow/styles/                Classic themes (style.json + layout.js; palette/wallpaper auto-imported)
 /nx2-flow/<title-id>/            Per-game saves, modsets, exefs_patches, and logs
 ```
+
+## Modern UI & Controls (Switch 2 Default)
+
+On Switch 2, `nx2-flow` defaults to the native **1080p Rust GLES2 Modern UI** (switch back anytime under **Settings → Look → Renderer**: `Modern`, `Classic GPU`, or `Software`).
+
+| Input | Action |
+|---|---|
+| **A** | Launch highlighted game or open folder *(Touch: tap to select, tap selected item again to launch)* |
+| **X** / **Y** | Game options / Game info & troubleshooting |
+| **L** / **R** | Switch library views (`All games`, `Switch 2`, `Switch 1`, `Homebrew`, `Installed`, `Everything`) |
+| **Right Stick (press)** | Cycle modern layouts: **Grid**, **Compact**, **Docket**, **Cover Flow**, **List Detail** |
+| **Left Stick (press)** | Open **Appearance & Layout Studio** (`L`/`R` Layouts ↔ Themes, `ZL`/`ZR` Dark/Light, `A` Apply, `X` Export, `Y` Reload) |
+| **+** | Open **Transfer Hub** (USB 3.0 MTP + Wi-Fi receiver; press **Y** to toggle USB MTP) |
+| **-** | Open **Settings** (top tabs are clickable/tappable) |
+| **Touch — drag & flick** | 1:1 finger-tracking drag with edge rubber-banding and inertial momentum coasting: horizontal on **Cover Flow** & **Docket**, vertical on **Grid**, **Compact**, & **List Detail**. Touch down while coasting to stop cleanly without launching. |
+| **Touch — horizontal swipe** | On vertical layouts (`Grid`, `Compact`, `List Detail`) switches library views; on **Settings**, **Game Options**, and **Appearance Studio** switches tabs without changing row values. |
+| **Joy-Con 2 mouse** | Point, click tiles/tabs/controls, or scroll with the stick |
+
+### Built-in Switch 2 USB 3.0 MTP
+
+Press **+** from the home screen to open **Transfer Hub** and start the built-in Switch 2 USB MTP responder automatically (or press **Y** to stop/restart it). Connect a USB-C cable between the console and your computer to browse the SD card and transfer files directly—including **4 GB+ files** via 64-bit `SendObjectPropList`—with live **Speed**, **Remaining (ETA)**, **Elapsed**, and USB link tier stats. The Wi-Fi receiver stays available right beside it on port `5000`.
+
+### Modern Theme Packs (`/nx2-flow/themes/`)
+
+Six built-in themes ship out of the box: **Default (Cocoon)**, **Midnight Glass**, **Sakura**, **Switch Classic**, **Phosphor**, and **Minimal Matte**.
+
+1. Press **Left Stick** on Home (or open **Settings → Look → Theme pack**) to launch the **Appearance & Layout Studio**.
+2. Switch between **Layouts** and **Themes** with **L** / **R**, preview themes live across the UI, and toggle **Dark / Light** with **ZL** / **ZR**.
+3. Press **X** on any theme to export a copy to `/nx2-flow/themes/<id>/theme.json`, edit colors, radii, blur/dim/opacity, or add a custom wallpaper, then press **Y** to reload.
+4. Legacy themes in `/nx2-flow/styles/` have their palette and wallpaper imported automatically.
 
 ### On a Switch 1 (nxflow)
 
@@ -98,7 +144,9 @@ There are two ways to start a game. Each game has its own choice (**X → Start 
 
 - **[Plugins](docs/plugins.md) (`0.9+`, experimental):** GameCube and Wii games with [dolphin-nx](https://github.com/NaGaa95/dolphin-nx), 3DS games with [Toronja](https://github.com/Olmectron/toronja) or [Toronja Loader](https://github.com/Olmectron/toronja-loader), each in a view of its own with covers, cases and options. Wii and 3DS games show their animated banners. The programs aren't included: a plugin shows up once its program is on the card, and **Settings → Views** says which file is missing. A plugin is one small text file: [write your own](docs/plugins.md).
 - **[In-game overlay](docs/wiki/Overlay.md) (`0.8+`):** With the game loader, hold **+** and **-** for two seconds, or hold **L** and **Up** and press the **right stick** in (opens at once): frame rate, CPU, GPU, memory and 3D resolution, and options such as frame rate, console mode, VRR, CPU cores, FSR 1 and patches on or off.
-- **26 built-in styles + custom themes:** Cycle layouts by pressing a **stick** in (coverflows, grids, 3D cartridges, console-style menus). Change the colours, font and glass of any of them in **Settings → Look → Colours and fonts** (`0.9+`). Open **Settings → Look → Style** and press **X** to export any built-in style to `/nx2-flow/styles/<id>-copy/`, edit `style.json` + `layout.js`, and press **Y** to reload, or install community styles from [`nx2-flow-styles`](https://github.com/Olmectron/nx2-flow-styles).
+- **Modern 1080p Rust GLES2 UI (`renderer=modern`, default on Switch 2):** Five cohesive layouts (**Grid**, **Compact**, **Docket**, **Cover Flow** with vertical box art, and **List Detail**), per-game dynamic accent extraction, blurred hero backdrops, fluid smartphone-style touch scrolling with inertia, declarative theme packs in `/nx2-flow/themes/`, and the visual **Appearance & Layout Studio**.
+- **Built-in Switch 2 USB 3.0 MTP:** Stream files directly over USB-C from **Transfer Hub (`+`)**, including 4 GB+ files via 64-bit `SendObjectPropList`, with live speed, ETA, elapsed time, and USB link stats.
+- **26 classic built-in styles + custom themes:** Available via **Settings → Look → Renderer → Classic GPU / Software**. Cycle layouts by pressing a **stick** in (coverflows, grids, 3D cartridges, console-style menus). Change the colours, font and glass of any of them in **Settings → Look → Colours and fonts** (`0.9+`). Open **Settings → Look → Style** and press **X** to export any built-in style to `/nx2-flow/styles/<id>-copy/`, edit `style.json` + `layout.js`, and press **Y** to reload, or install community styles from [`nx2-flow-styles`](https://github.com/Olmectron/nx2-flow-styles).
 - **Views:** **L** and **R** go through them: all games, Switch 2, Switch 1, homebrew, each plugin's, and your own. Each can have its own folders of games and its own layout, and can be hidden (`0.9+`). The homebrew view shows the card's `/switch/` folders: star, move, rename or delete from there.
 - **Covers (`0.9+`):** Downloaded from GameTDB by the game's name, in low, medium or high quality, and background pictures from SteamGridDB with your own API key. Cases have each console's real size and colour.
 - **Gamepad, touch & Joy-Con 2 mouse:** Navigate with standard controls, touch gestures, or slide a Joy-Con 2 as a pointer.
@@ -155,7 +203,14 @@ Full guides and format references are in [`docs/wiki/`](docs/wiki/Home.md):
 
 ### Building
 
-Requires `devkitPro` (`devkitA64`), `ounce-devkit` (`libounce`), and Python 3.10+. For the Switch 1: `make CONSOLE=switch1` in `menu/`, and `python tools/build_loader.py --target switch` in `loader/`. See [`menu/README.md`](menu/README.md) and [`loader/README.md`](loader/README.md) for component build steps.
+Requires `devkitPro` (`devkitA64`), `ounce-devkit` (`libounce`), Python 3.10+, and **Rust** with the `aarch64-unknown-none` target (for the Modern UI and built-in USB MTP library in `menu/rust/`).
+
+- **Switch 2 menu (Docker helper):** `./scripts/build-switch2.sh` builds `menu/rust` (`libnx2flow_modern.a`) and `menu/out/nx2-flow.nro`.
+- **Switch 2 game loader:** `python3 tools/build_loader.py` in `loader/` (`loader/out/nx2-game.nro`).
+- **Switch 1 (`nxflow`):** `make CONSOLE=switch1` in `menu/`, and `python3 tools/build_loader.py --target switch` in `loader/`.
+- **Rust host unit tests:** `cargo test --manifest-path menu/rust/Cargo.toml`.
+
+See [`menu/README.md`](menu/README.md) and [`loader/README.md`](loader/README.md) for component build steps.
 
 ### Contributing
 
