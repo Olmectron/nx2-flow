@@ -102,9 +102,17 @@ jobs:
             - A game that loads its own modules as it runs no longer ends as the first of them is loaded.
             - A collection's update (several programs in one title) is taken for the same program as the game's. One prepared or
               unpacked before is to be deleted and prepared again. Only its largest program is started, not its own menu.
+            - A Switch game run with the Switch 2's code for Switch games is told the right program memory size, and a game's heap
+              is trimmed to leave the room its own heap table asks for.
+            - Exclusive accesses are ordered on a Switch 2 by default, against rare data aborts (2168-0002) in games of the first
+              Switch.
+            - Files whose names have characters outside ASCII are no longer left out of the library. If the card refuses a name,
+              the game says so: rename it on a computer in plain ASCII.
+            - A LayeredFS game left in a title's place is put back even when its folder changed since; colliding files are kept as
+              `.restored`.
+            - The menu writes its startup to `/nx2-flow/menu-log.txt`, for a report when it doesn't open.
 
-            These two are not tried on a console yet. Known: a NUP of Super Mario Bros. Wonder still ends at its start. Turn on
-            **Detailed log** in its options (Troubleshooting), start it again and report the `crash.txt` in
-            `/nx2-flow/010015100b514000/`.
+            The fixes from the logs are not all tried on a console yet. If a game still ends at once, turn on **Detailed log**
+            in its options (Troubleshooting), start it again and report its `crash.txt` and `/nx2-flow/menu-log.txt`.
 
             Verify your download against `SHA256SUMS`.

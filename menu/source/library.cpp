@@ -70,6 +70,22 @@ std::string Flat(std::string s) {
     return s;
 }
 
+/// Why a file whose name has characters outside plain ASCII couldn't be opened: the console's card has been
+/// seen to refuse such names (it still lists them). Added to the error, so the game says what to do.
+std::string WithAsciiHint(std::string error, const std::string& path) {
+    if (error.empty() || error.find("characters outside plain ASCII") != std::string::npos) {
+        return error;
+    }
+    for (const char c : path) {
+        if (static_cast<unsigned char>(c) >= 0x80) {
+            error += " (its name has characters outside plain ASCII, which the console's card can refuse: rename it on a "
+                     "computer in plain ASCII, without accents or long dashes)";
+            break;
+        }
+    }
+    return error;
+}
+
 std::string Hex16(std::uint64_t v) {
     char text[20];
     std::snprintf(text, sizeof text, "%016llx", static_cast<unsigned long long>(v));
@@ -123,6 +139,15 @@ std::vector<std::string> ListFolders(const std::string& card_path, std::vector<s
         struct stat st;
         const std::string full = base + (base.back() == '/' ? "" : "/") + name;
         if (stat(full.c_str(), &st) != 0) {
+            // (the console's card has been seen to refuse a name with characters outside ASCII: the folder
+            // still lists it. Keep it — if it opens, its game works; if not, the library says so in place of
+            // leaving it out)
+            if (DIR* sub = opendir(full.c_str())) {
+                closedir(sub);
+                folders.push_back(name);
+            } else if (files) {
+                files->push_back(name);
+            }
             continue;
         }
         if (S_ISDIR(st.st_mode)) {
@@ -1394,7 +1419,20 @@ std::vector<Game> ScanGames(const std::string& games_folder, bool only_there) {
             if (stat(part.path.c_str(), &st) == 0) {
                 there = true;
                 game.mtime = std::max(game.mtime, static_cast<std::int64_t>(st.st_mtime));
+            } else if (std::FILE* f = std::fopen(part.path.c_str(), "rb")) {
+                // (a name the card won't look up, that it opens all the same: ask the open file for its facts)
+                there = true;
+                if (fstat(fileno(f), &st) == 0) {
+                    game.mtime = std::max(game.mtime, static_cast<std::int64_t>(st.st_mtime));
+                    if (game.size == 0) {
+                        game.size = static_cast<std::uint64_t>(st.st_size);
+                    }
+                }
+                std::fclose(f);
             }
+        }
+        if (!there && !find.found.parts.empty()) {
+            there = true; // (the folder listing had it: its read says why it can't be opened)
         }
         if (!there) {
             continue;
@@ -1443,7 +1481,7 @@ std::vector<Game> ScanGames(const std::string& games_folder, bool only_there) {
                     }
                 }
             } else {
-                game.error = error;
+                game.error = WithAsciiHint(error, game.path);
             }
         }
         if (game.title.empty()) {
@@ -1497,6 +1535,7 @@ std::vector<Game> ScanGames(const std::string& games_folder, bool only_there) {
         if (game.form == Game::Form::Folder || game.form == Game::Form::Nsp) {
             NameFromFolder(game, games_folder);
         }
+        game.error = WithAsciiHint(std::move(game.error), game.path);
     }
     if ((changed || lines.size() != known.size()) && !only_there) {
         MakeFolders(kCache);

@@ -126,12 +126,36 @@ static uint64_t nup__size(const char *path, int *is_dir) {
 #ifdef _WIN32
     struct _stat64 st;
     if (_stat64(path, &st)) return *is_dir = -1, 0;
+    *is_dir = (st.st_mode & _S_IFMT) == _S_IFDIR;
+    return (uint64_t)st.st_size;
 #else
     struct stat st;
-    if (stat(path, &st)) return *is_dir = -1, 0;
+    if (stat(path, &st) == 0) {
+        *is_dir = (st.st_mode & S_IFMT) == S_IFDIR;
+        return (uint64_t)st.st_size;
+    }
+    // (a card that won't look up a name — non-ASCII names have been seen refused — may still open it:
+    // ask the open file for its facts)
+    FILE *f = fopen(path, "rb");
+    if (!f) return *is_dir = -1, 0;
+    const int fd = fileno(f);
+    if (fd >= 0 && fstat(fd, &st) == 0) {
+        fclose(f);
+        *is_dir = (st.st_mode & S_IFMT) == S_IFDIR;
+        return (uint64_t)st.st_size;
+    }
+    if (fseeko(f, 0, SEEK_END) == 0) {
+        const off_t end = ftello(f);
+        fclose(f);
+        if (end >= 0) {
+            *is_dir = 0;
+            return (uint64_t)end;
+        }
+    } else {
+        fclose(f);
+    }
+    return *is_dir = -1, 0;
 #endif
-    *is_dir = (st.st_mode & S_IFMT) == S_IFDIR;
-    return (uint64_t)st.st_size;
 }
 
 // The files of a folder that are parts of the same game as `like` (or, with like's kind NONE, all that look like parts of one

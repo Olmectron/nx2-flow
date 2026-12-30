@@ -53,7 +53,7 @@ char nx2_game_update_label[16];
 // 400 MB, 8192 at most; the console's 8992 for a game whose table of heaps keeps a stretch apart; game.cfg's figure otherwise.
 // tools/build.py and main.c have the story.)
 u32 nx2_game_cfg_mb;  // game.cfg's "memory", when it is there: told as it is, past what there is too
-u32 nx2_game_mb = 8192, nx2_game_room_mb = 400, nx2_game_apart_mb, nx2_game_fixed_mb, nx2_game_auto_heaps, nx2_game_remote_mb, nx2_game_sysres_kb, nx2_game_stack_bytes;
+u32 nx2_game_mb = 8192, nx2_game_room_mb = 400, nx2_game_apart_mb, nx2_game_fixed_mb, nx2_game_prog_mb, nx2_game_auto_heaps, nx2_game_remote_mb, nx2_game_sysres_kb, nx2_game_stack_bytes;
 s64 nx2_game_save_data_size, nx2_game_save_journal_size;
 int nx2_game_startup_user_account = -1;
 Nx2Module nx2_modules[MODULES];
@@ -601,7 +601,7 @@ static int mod_module_fits(const char *name, const char *path, s64 file) {
     return same;
 }
 // (the bytes of one: the NSO, read whole; freed here)
-// Exclusive accesses given the ordering Nintendo's SDK gives its own (game.cfg exorder; on by default for one title):
+// Exclusive accesses given the ordering Nintendo's SDK gives its own (game.cfg exorder; on by default on a Switch 2):
 // in a game's own module, a load-exclusive (ldxr, ldxrb, ldxrh, ldxp) is made one with acquire (ldaxr...) and a store-exclusive
 // (stxr, stxrb, stxrh, stxp) one with release (stlxr...), bit 15 of the word. A game's compiler may have written a spin lock as
 // "ldxr; cbnz; stxr; cbnz" with no acquire and no barrier after it: the architecture lets the loads that follow be satisfied
@@ -609,9 +609,10 @@ static int mod_module_fits(const char *name, const char *path, s64 file) {
 // job queue so had two workers take the same job and build their draw lists into the same arena, and was closed by a data abort
 // (2168-0002) at no fixed place, 10 seconds to a few minutes in. Found and fixed so by the nxnative project (its
 // docs/reference/threads.md: "Lock acquire without acquire ordering runs a queue item twice", "Exclusive accesses without
-// ordering"). Ordering only takes outcomes away, so no correct program does anything else for it. Only a load and a
-// store-exclusive on the same address register a few words apart are taken, so that data kept among the code is left alone.
-// With it that game played on with no close, 2026-12-23.
+// ordering"). Ordering only takes outcomes away, so no correct program does anything else for it, and it runs for every game
+// on a Switch 2 (two native Switch 2 games were still closed with 2168-0002 while it was on for one title only; logs, 2026-12-30).
+// Only a load and a store-exclusive on the same address register a few words apart are taken, so that data kept among the code
+// is left alone. With it that game played on with no close, 2026-12-23.
 static int exorder;
 static void exclusive_order(const char *name, u8 *code, u64 size) {
 #define NX2_EXCL(w)                                                                                                       \
@@ -1577,8 +1578,9 @@ static int byml_size_kb(const u8 *b, u64 size, u32 kind, u32 v, s64 *out) {
     }
     return 0;
 }
-// (walk a HeapDef.byml Heaps map once: VirtualAddressMemory Size in KB, sum of top-level fixed heaps, and count of non-Reserved auto-sized top-level heaps)
-static void byml_scan_heaps(const u8 *b, u64 size, u64 map, u64 *vam_kb, u64 *fixed_kb, u32 *auto_heaps) {
+// (walk a HeapDef.byml Heaps map once: VirtualAddressMemory Size in KB, sum of top-level fixed heaps, the Program heap's Size,
+//  and count of non-Reserved auto-sized top-level heaps)
+static void byml_scan_heaps(const u8 *b, u64 size, u64 map, u64 *vam_kb, u64 *fixed_kb, u64 *prog_kb, u32 *auto_heaps) {
     const u64 keys = r32(b + 4);
     if (map + 4 > size || b[map] != 0xC1 || keys + 4 > size || b[keys] != 0xC2) return;
     const u32 n = r32(b + map) >> 8, nkeys = r32(b + keys) >> 8;
@@ -1593,8 +1595,11 @@ static void byml_scan_heaps(const u8 *b, u64 size, u64 map, u64 *vam_kb, u64 *fi
         s64 sz_kb = 0;
         if (!byml_size_kb(b, size, sk, sv, &sz_kb)) continue;
         const int is_vam = (size - at > 20) && !memcmp(b + at, "VirtualAddressMemory", 21);
+        const int is_prog = (size - at > 7) && !memcmp(b + at, "Program", 7) && b[at + 7] == 0;
         if (is_vam) {
             if (sz_kb > 0) *vam_kb = (u64)sz_kb;
+        } else if (is_prog) {
+            if (sz_kb > 0 && (u64)sz_kb < (16ull << 20)) *prog_kb = (u64)sz_kb;
         } else if (!byml_get(b, size, entry_val, "Parent", &pv)) {
             if (sz_kb > 0 && (u64)sz_kb < (64ull << 20)) {
                 *fixed_kb += (u64)sz_kb;
@@ -1651,15 +1656,16 @@ static void heaps_read(void) {
         byml = raw;
     }
     u32 v = 0, auto_heaps = 0;
-    u64 kb = 0, fixed_kb = 0;
+    u64 kb = 0, fixed_kb = 0, prog_kb = 0;
     if (byml && size > 16 && byml[0] == 'Y' && byml[1] == 'B') {
         const u64 root = r32(byml + 12);
-        if (byml_get(byml, size, root, "Heaps", &v) == 0xC1) byml_scan_heaps(byml, size, v, &kb, &fixed_kb, &auto_heaps);
+        if (byml_get(byml, size, root, "Heaps", &v) == 0xC1) byml_scan_heaps(byml, size, v, &kb, &fixed_kb, &prog_kb, &auto_heaps);
     }
     if (!byml) nx2_log("[game] the game's table of heaps (%u KB) couldn't be unpacked: it is told of memory as a game that has none\n", table->size >> 10);
     else if (kb >= 1024 && kb < (16ull << 20)) {
         nx2_game_apart_mb = (u32)(kb >> 10), nx2_game_mb = 8992, nx2_game_room_mb = 64;
         if (fixed_kb > 0 && fixed_kb < (16ull << 20)) nx2_game_fixed_mb = (u32)((fixed_kb + 1023) >> 10);
+        if (prog_kb > 0 && prog_kb < (16ull << 20)) nx2_game_prog_mb = (u32)((prog_kb + 1023) >> 10);
         nx2_game_auto_heaps = auto_heaps;
         nx2_log("[game] the game's own table of heaps keeps %u MB of address space apart from its heap (%u MB fixed, %u auto): it is told of the console's 8992 MB, as on its console\n",
                 (u64)nx2_game_apart_mb, (u64)nx2_game_fixed_mb, (u64)nx2_game_auto_heaps);
@@ -2019,11 +2025,11 @@ int nx2_game_open(const char *path) {
     // (a Switch 1: a Switch game's SDK is this console's own, so none of the Switch 2's code for Switch games is put with it)
     if (nx2_compat) nx2_compat = 0, nx2_log("[game] on a Switch: the game runs on its own SDK, without the Switch 2's code for Switch games\n");
 #endif
-    {  // (game.cfg exorder: on or off; left out, on for one title whose locks need it, and off for the rest: exclusive_order)
+    {  // (game.cfg exorder: on or off; left out, on for every game on a Switch 2, off on a Switch 1: exclusive_order)
         char ex[8];
         setting("exorder", ex, sizeof ex);
 #ifdef __SWITCH2__
-        const int needs = title == 0x01007EF00011E000ull;
+        const int needs = 1;
 #else
         const int needs = 0;  // (a Switch's own cores never showed it)
 #endif

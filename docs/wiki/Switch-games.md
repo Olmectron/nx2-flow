@@ -43,6 +43,10 @@ from inside it, and an update goes with its game whatever it is called. Without 
 id in the name (`[0100ABCD12345000]`). A file that can't be read says why in its details. NSZ and XCZ files aren't read: turn them into
 NSP or XCI first. A NUP file's update and DLC must be **in the same NUP**: other NUP files aren't put together with it.
 
+**Keep file and folder names plain ASCII** (letters, digits, spaces, `-`, `_`, `+`, `[]()`): the console's card file system has
+been seen to refuse names outside ASCII, such as a long dash (`–`) or an accented letter (`é`). nx2-flow lists such a file if it
+can and says why it couldn't be opened; rename it on a computer to start it.
+
 Nothing is unpacked, so a game takes the room of its file and nothing more.
 
 A Switch game is told the screen of a Switch: 1920x1080 docked, 1280x720 in handheld. That is why a resolution patch shows 720p

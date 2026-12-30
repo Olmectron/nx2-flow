@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace Nup {
 namespace {
@@ -37,6 +38,22 @@ u64 Rd64(const u8* p) {
 u64 SaturatingAdd(u64 a, u64 b) {
     const u64 max_u64 = std::numeric_limits<u64>::max();
     return a > max_u64 - b ? max_u64 : a + b;
+}
+
+/// A file's facts, asking the open file when the card won't look up its name (non-ASCII names have been
+/// seen refused by the console's card, while the file still opens).
+bool StatPart(const std::string& path, struct stat* st) {
+    if (stat(path.c_str(), st) == 0) {
+        return true;
+    }
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) {
+        return false;
+    }
+    const int fd = fileno(f);
+    const bool ok = fd >= 0 && fstat(fd, st) == 0;
+    std::fclose(f);
+    return ok;
 }
 
 bool SeekAndRead(std::FILE* f, u64 offset, void* dst, std::size_t size) {
@@ -228,7 +245,7 @@ HealthReport CheckHealth(const std::vector<Part>& parts, std::uint64_t zstd_warn
     u64 offset = 0;
     for (std::size_t k = 0; k < parts.size(); ++k) {
         struct stat st{};
-        if (parts[k].path.empty() || stat(parts[k].path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+        if (parts[k].path.empty() || !StatPart(parts[k].path, &st) || !S_ISREG(st.st_mode)) {
             const std::string label = parts.size() > 1 ? "Part " + std::to_string(k + 1) : "The NUP file";
             MarkError(r, label + " cannot be opened",
                       label + " is missing or unreadable on the SD card.",

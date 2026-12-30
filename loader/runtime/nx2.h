@@ -52,7 +52,7 @@ extern u32 nx2_told_learn;  // game.cfg's memory_learn=on: what a start that sto
 extern u32 nx2_shown;  // pictures the game has shown (nvnwatch.c)
 void nx2_told_ran_short(u32 rc);  // a mapping refused for lack of memory (svc.c; game thread, no C library)
 void nx2_told_short_flush(void);  // writes told-last / told-learned from the writer thread (log.c)
-extern u32 nx2_game_mb, nx2_game_room_mb, nx2_game_apart_mb, nx2_game_fixed_mb, nx2_game_auto_heaps, nx2_game_remote_mb, nx2_game_sysres_kb, nx2_game_stack_bytes;
+extern u32 nx2_game_mb, nx2_game_room_mb, nx2_game_apart_mb, nx2_game_fixed_mb, nx2_game_prog_mb, nx2_game_auto_heaps, nx2_game_remote_mb, nx2_game_sysres_kb, nx2_game_stack_bytes;
 extern s64 nx2_game_save_data_size, nx2_game_save_journal_size;
 extern int nx2_game_startup_user_account;  // control.nacp StartupUserAccount (-1: unknown/none found, 0: None, 1+: Required)
 int nx2_nup_meta_first_fact(const u8 *meta, u64 meta_size);

@@ -233,6 +233,24 @@ int Entry(const std::string& dir, const std::string& name, bool is_folder, Found
     std::lock_guard lock{g_parts_mutex};
     const int n = nup_parts_entry(dir.c_str(), name.c_str(), is_folder ? 1 : 0, g_parts, NUP_PARTS_MAX);
     if (n <= 0) {
+        // (a whole NUP file the card won't look up — a name with characters outside ASCII has been seen
+        // refused — is still listed: the folder gave us its name. Its read fails, and the library says why,
+        // rather than the game silently going missing)
+        NupPartName as;
+        if (!is_folder && !name.empty() && name[0] != '.' && nup_part_name(name.c_str(), &as) == 0 && nup_name_is_nup(name.c_str())) {
+            char path[NUP_PARTS_PATH];
+            if (nup__join(path, sizeof path, dir.c_str(), name.c_str())) {
+                g_parts[0].size = 0;
+                std::snprintf(g_parts[0].path, sizeof g_parts[0].path, "%s", path);
+                out.parts.push_back({g_parts[0].path, 0});
+                out.size = 0;
+                out.given = path;
+                out.name = name;
+                out.called_nup = true;
+                out.name.resize(out.name.size() - 4);
+                return 1;
+            }
+        }
         return n;
     }
     for (int k = 0; k < n; ++k) {

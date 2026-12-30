@@ -200,9 +200,101 @@ static void copy_tree(const char *from, const char *to, const char *skip, int de
 }
 
 static int moved_back;  // (how many things a put back found in the title's place and moved home)
+// A name beside `path` for what can't take its place: "<path>.restored" (or -2, -3...). 0 when one is made; -1 when none is.
+static int side_name(char *out, size_t room, const char *path) {
+    for (int n = 1; n < 1000; n++) {
+        if (n == 1) snprintf(out, room, "%s.restored", path);
+        else snprintf(out, room, "%s.restored-%d", path, n);
+        if (!exists(out) && !is_dir(out)) return 0;
+    }
+    return -1;
+}
+// Two folders of the same name (the game's moved out, another made at home since: a prepared game's exefs, say): every file of
+// the moved one goes into the home one, and where a name is there already the home one stays and the moved one is kept beside it
+// as "<name>.restored". Nothing is overwritten or lost; the moved folder is taken out once it is empty.
+static void merge_back(const char *from, const char *to, int *bad) {
+    DIR *d = opendir(from);
+    if (!d) {
+        say("  %s can't be read: left where it is\n", from);
+        *bad = 1;
+        return;
+    }
+    // (the names first: a folder isn't moved out from under a readdir that is still going)
+    char **names = NULL;
+    size_t count = 0, room = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (count == room) {
+            const size_t more = room ? room * 2 : 32;
+            char **grown = realloc(names, more * sizeof *names);
+            if (!grown) break;
+            names = grown, room = more;
+        }
+        names[count] = strdup(e->d_name);
+        if (!names[count]) break;
+        count++;
+    }
+    closedir(d);
+    for (size_t k = 0; k < count; k++) {
+        char a[600], b[650], side[750];
+        snprintf(a, sizeof a, "%s/%s", from, names[k]);
+        snprintf(b, sizeof b, "%s/%s", to, names[k]);
+        if (is_dir(a)) {
+            if (is_dir(b)) {
+                merge_back(a, b, bad);
+            } else if (exists(b)) {
+                if (side_name(side, sizeof side, b) || rename(a, side)) {
+                    say("  %s not moved: %s is a file there\n", a, b);
+                    *bad = 1;
+                } else {
+                    say("  %s is there already: the moved folder is kept as %s\n", b, side);
+                }
+            } else if (mkdir(b, 0777) && !is_dir(b)) {
+                say("  %s couldn't be made\n", b);
+                *bad = 1;
+            } else {
+                merge_back(a, b, bad);
+            }
+        } else if (exists(b) || is_dir(b)) {
+            if (side_name(side, sizeof side, b) || rename(a, side)) {
+                say("  %s not moved: %s is there already\n", a, b);
+                *bad = 1;
+            } else {
+                say("  %s is there already: the moved one is kept as %s\n", b, side);
+            }
+        } else if (rename(a, b)) {
+            say("  %s not moved back to %s\n", a, b);
+            *bad = 1;
+        }
+        free(names[k]);
+    }
+    free(names);
+    rmdir(from);  // (only when every file left it; a failure above leaves it for the next try)
+}
 static int move_back(const char *from, const char *to, int *bad) {
     if (!to[0] || !exists(from)) return 0;
     moved_back++;
+    if (is_dir(from) && is_dir(to)) {
+        say("  %s is there already: the moved folder is put into it, keeping both where a name is in both\n", to);
+        merge_back(from, to, bad);
+        if (exists(from) || is_dir(from)) {
+            say("  %s not moved back whole to %s\n", from, to);
+            *bad = 1;
+            return -1;
+        }
+        return 0;
+    }
+    if (exists(to) || is_dir(to)) {
+        char side[750];
+        if (side_name(side, sizeof side, to) || rename(from, side)) {
+            say("  %s not moved back to %s: it is there already\n", from, to);
+            *bad = 1;
+            return -1;
+        }
+        say("  %s is there already: the moved one is kept as %s\n", to, side);
+        return 0;
+    }
     if (rename(from, to)) {
         say("  %s not moved back to %s\n", from, to);
         *bad = 1;

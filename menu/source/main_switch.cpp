@@ -3,6 +3,7 @@
 // The menu on the console: a software framebuffer for its canvas, the pad for what was
 // pressed, and the homebrew loader's "start this next" to hand over to the game loader.
 
+#include <cstdarg>
 #include <cstdio>
 #include <algorithm>
 #include <cstring>
@@ -1010,6 +1011,26 @@ bool FileThere(const char* path) {
     }
     return false;
 }
+
+// (the menu's own log, for when it ends before drawing or shows nothing: each step of its start is written and flushed here, as
+// the system takes a program away with no word on a fault. sdmc:/nx2-flow/menu-log.txt)
+void MenuLog(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+void MenuLog(const char* fmt, ...) {
+    static FILE* f;
+    static bool tried;
+    if (!tried) {
+        tried = true;
+        f = std::fopen("sdmc:/nx2-flow/menu-log.txt", "w");
+    }
+    if (!f) {
+        return;
+    }
+    va_list a;
+    va_start(a, fmt);
+    std::vfprintf(f, fmt, a);
+    va_end(a);
+    std::fflush(f);
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1027,10 +1048,13 @@ int main(int argc, char** argv) {
     auto canvas = std::make_unique<Canvas>();
     auto app = std::make_unique<Flow::App>();
     app->SetSelf(self);
+    MenuLog("nx2-flow %s: menu start\n", Flow::kVersion);
     app->PreStart(); // (the settings: the renderer is one of them. Start, which may put back a start's work, once it can be shown)
+    MenuLog("settings read\n");
 
     // The GPU, unless the settings say software, or "Automatic" and it failed before. Anything wrong: software, as before.
     const std::string choice = app->RendererSetting(); // "auto", "gpu" or "software"
+    MenuLog("renderer setting: %s\n", choice.c_str());
     std::string not_gpu;
     if (FileThere(kGpuStarting)) {
         std::remove(kGpuFailed);
@@ -1045,12 +1069,16 @@ int main(int argc, char** argv) {
             std::fclose(f);
         }
         std::string why;
+        MenuLog("GPU start: ...\n");
         g_use_gpu = Gpu::Start(why);
+        MenuLog("GPU start: %s%s%s\n", g_use_gpu ? "ok" : "failed", g_use_gpu || why.empty() ? "" : ": ", why.c_str());
         if (!g_use_gpu) {
             std::remove(kGpuStarting);
             not_gpu = why;
         }
     }
+    if (choice == "software") MenuLog("renderer: software (setting)\n");
+    else if (!g_use_gpu && not_gpu.rfind("GPU failed", 0) == 0) MenuLog("renderer: software (%s)\n", not_gpu.c_str());
     Framebuffer fb;
     if (g_use_gpu) {
         canvas->layer = true;
@@ -1064,7 +1092,9 @@ int main(int argc, char** argv) {
     Platform::g_progress_app = app.get();
     Platform::g_progress_canvas = canvas.get();
     Platform::g_progress_fb = &fb;
+    MenuLog("app start: restoring, styles, library...\n");
     app->Start();
+    MenuLog("app start: done; first frame next\n");
     int gpu_frames = 0;
     float fps = 60.0f;
 
@@ -1179,6 +1209,7 @@ int main(int argc, char** argv) {
         Present(fb, *canvas);
         if (g_use_gpu && ++gpu_frames == 60) {
             std::remove(kGpuStarting); // (a second of frames: the GPU works here)
+            MenuLog("60 frames drawn: the GPU works here\n");
         }
         // While a file is moving the screen is redrawn a few times a second: this thread comes
         // before the ones that move it, so what it doesn't take is theirs.

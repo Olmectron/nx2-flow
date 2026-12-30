@@ -4,6 +4,7 @@
 // its first uses logged with where in the game they came from, which is the map of what a game needs.
 // Runs on the game's threads: no C library, no thread-local storage (see log.c).
 #include <switch.h>
+#include <string.h>
 
 #include "nx2.h"
 #include "spinlock.h"
@@ -84,6 +85,30 @@ static void heap_look(u64 from, u64 to) {
     for (u32 k = 0; k < 64 && from < to; k++) set += *(const volatile u32 *)((from + (to - from) / 64 * k) & ~3ull) != 0;
     if (set > 4) heap_unclear = 1;
     nx2_log("[svc]   the memory added: %u of 64 places looked at aren't zero%s\n", (u64)set, set > 4 ? ": how much of it the game uses won't be known" : "");
+}
+#endif
+
+#ifdef NX2_GAME_MB
+// (The program the game is told of: its own modules and 2 MB, 128 MB at the most. The compatibility code's modules aren't the
+// game's and don't count. Its nn::os::QueryMemoryInfo takes the compat block and 512 MB off the figures it is given, and its
+// block off the heap; 512 MB is added for that so the program it works out is the game's own. Told 128 MB with the compat
+// code, a Switch game worked its Program heap out as 512 MB less (negative) and ended itself at the HeapDef check; the log's
+// QueryMemoryInfo showed it (program 17592186044030 MB).)
+static u64 program_told_bytes(void) {
+    static u64 program;
+    if (!program) {
+        u64 bytes = 2ull << 20;
+        for (unsigned k = 0; k < nx2_module_count; k++)
+            if (strncmp(nx2_modules[k].name, "compat", 6)) bytes += nx2_modules[k].end;
+        bytes = (bytes + 0xFFFFF) & ~0xFFFFFull;
+        program = bytes < (128ull << 20) ? bytes : (128ull << 20);
+        nx2_log("[nx2] the game is told its program is %u MB of the memory in use (its modules, and 2 MB)\n", program >> 20);
+    }
+    u64 told = program;
+#ifdef NX2_LOADER
+    if (nx2_compat) told += 512ull << 20;
+#endif
+    return told;
 }
 #endif
 
@@ -1542,18 +1567,25 @@ int nx2_svc(u64 *r, u32 n) {
         // total to the game and update its used amount as the kernel's free memory changes.
         const u32 type = (u32)r[1];
 #ifdef NX2_GAME_MB
-        // Keep the configured total plus 128 MiB for the program. Report used memory so
-        // total minus used follows the kernel's live free memory within that budget.
-        if ((type == 6 || type == 7 || type == 21 || type == 22) && heap_max && !nx2_vam) {
-            const u64 reported_total = (128ull << 20) + heap_max + compat_block();
+        if ((type == 6 || type == 7 || type == 21 || type == 22) && heap_max) {
+            const u64 program_told = program_told_bytes();
+            if (nx2_vam) {
+                // Started over a title with no system resource, with the pool of vam.c taken: the program as above, and memory in
+                // use counts the heap the game has set, as on its console (with the program alone said to be in use after the game
+                // had set a heap of 7242 MB, that came out below nothing and the same game ended itself at the same check; log,
+                // 2026-11-26).
+                r[0] = 0, r[1] = program_told + (type == 6 || type == 21 ? heap_max + compat_block() : heap_now);
+                return 1;
+            }
+            const u64 reported_total = program_told + heap_max + compat_block();
             // Before the game's first SetHeapSize call, preserve the startup answer used
             // to size its initial heap. Later queries follow the kernel's live free memory.
             if (!__atomic_load_n(&heap_size_called, __ATOMIC_ACQUIRE)) {
                 r[0] = 0;
-                r[1] = type == 6 || type == 21 ? reported_total : 128ull << 20;
+                r[1] = type == 6 || type == 21 ? reported_total : program_told;
                 return 1;
             }
-            r[0] = 0, r[1] = type == 6 || type == 21 ? reported_total : (128ull << 20);
+            r[0] = 0, r[1] = type == 6 || type == 21 ? reported_total : program_told;
             if (type == 7 || type == 22) {
                 u64 total = 0, used = 0;
                 if (R_SUCCEEDED(svcGetInfo(&total, type == 7 ? 6 : 21, (Handle)r[2], 0)) &&
@@ -1570,28 +1602,6 @@ int nx2_svc(u64 *r, u32 n) {
                     r[1] = reported_total - (free < room ? free : room);
                 }
             }
-            return 1;
-        }
-        // Started over a title with no system resource, with the pool of vam.c taken (and only then: nothing changes for a game
-        // started over a title that has some):
-        if ((type == 6 || type == 7 || type == 21 || type == 22) && heap_max) {
-            // (The program, as told: its modules and 2 MB, 128 MB at the most. A Switch game's HeapDef has a "Program" heap of
-            // 87040 KB (85 MB) and modules of 70 MB: told of 128 MB it ended itself at the check, and told of its modules and
-            // 16 MB (86 MB) as well; logs and its HeapDef, 2026-11-26.)
-            static u64 program;
-            if (!program) {
-                u64 bytes = 2ull << 20;
-                for (unsigned k = 0; k < nx2_module_count; k++) bytes += nx2_modules[k].end;
-                bytes = (bytes + 0xFFFFF) & ~0xFFFFFull;
-                program = bytes < (128ull << 20) ? bytes : (128ull << 20);
-                nx2_log("[nx2] the game is told its program is %u MB of the memory in use (its modules, and 2 MB)\n", program >> 20);
-            }
-            // (Memory in use counts the heap the game has set, as on its console: nn::os::QueryMemoryInfo takes the heap from it
-            // to find the program's size, and with the program alone said to be in use after the game had set a heap of 7242 MB,
-            // that came out below nothing and the same game ended itself at the same check; log, 2026-11-26.)
-            // (With the Switch 2's code for Switch games, that heap has the code's own block in it, set before the game's main: without
-            // the block in the total, a game was told that much less was free than there is; 2026-12-14.)
-            r[0] = 0, r[1] = program + (type == 6 || type == 21 ? heap_max + compat_block() : heap_now);
             return 1;
         }
 #endif

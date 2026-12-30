@@ -432,10 +432,14 @@ int main(int argc, char **argv) {
 #ifdef NX2_LOADER
             // (A game that declares 1 GB+ of VirtualAddressMemory and has only fixed top-level heaps besides Reserved over-allocates
             // SetHeapSize when told the full 8992 MB while the host takes ~450-550 MB from the kernel pool, starving MapPhysicalMemory
-            // (nx2-relink's issue 28: 7149 MB fixed + 1500 MB VAM). Trim `most` to max(fixed + 128 MB + apart,
-            // heap_given - slack) so SetHeapSize keeps >= 128 MB headroom and returns the excess physical memory to MapPhysicalMemory.)
+            // (nx2-relink's issue 28: 7149 MB fixed + 1500 MB VAM). Trim `most` to max(fixed + Program heap + 64 MB + apart,
+            // heap_given - slack) so SetHeapSize keeps the Program heap's room and returns the excess physical memory to MapPhysicalMemory.)
             if (apart >= (1024ull << 20) && nx2_game_fixed_mb && !nx2_game_auto_heaps && heap_given < most) {
-                const u64 min_most = (((u64)nx2_game_fixed_mb + 128) << 20) + apart;
+                // (The room the game needs beside its fixed heaps is its Program heap, which its own table gives: 85 MB for a
+                // Switch game, up to a few hundred MB for a Switch 2 game. 128 MB was taken for all, and a game whose Program
+                // heap was 330 MB was told 214 MB less than its console and ended with a data abort as it loaded its parameters.)
+                const u64 prog_mb = nx2_game_prog_mb > 128 ? (u64)nx2_game_prog_mb : 128;
+                const u64 min_most = (((u64)nx2_game_fixed_mb + prog_mb + 64) << 20) + apart;
                 const u64 want_most = heap_given > slack ? heap_given - slack : 0;
                 const u64 fit = ((min_most > want_most ? min_most : want_most) + 0x1FFFFFull) & ~0x1FFFFFull;
                 if (fit < most) most = fit;
