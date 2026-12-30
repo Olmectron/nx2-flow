@@ -66,14 +66,15 @@ def nca(content_type, title, body, romfs=False):
 count = 0
 
 
-def title(kind, title_id, version=0):
-    """The NCAs of one title, by their names, its meta's last."""
+def title(kind, title_id, version=0, programs=((0, 0x100),)):
+    """The NCAs of one title, by their names, its meta's last. programs: the number of each of its programs and its main's size."""
     global count
     files = []
     if kind == ADDON:
         files.append((4, nca(4, title_id, struct.pack('<Q', 0x50).ljust(0x200, b'\0'), romfs=True)))
     else:
-        files.append((0, nca(0, title_id & ~0xFFF, pfs0([('main', b'NSO0'.ljust(0x100, b'\0')), ('main.npdm', b'META'.ljust(0x100, b'\1'))]))))
+        for number, size in programs:
+            files.append((0, nca(0, (title_id & ~0xFFF) | number, pfs0([('main', b'NSO0'.ljust(size, b'\0')), ('main.npdm', b'META'.ljust(0x100, b'\1'))]))))
     named, records = [], b''
     for content_type, body in files:
         count += 1
@@ -263,6 +264,10 @@ def main():
             put(f'{name}/{place.format(a=a, b=b)}/romfs/data/1', b'dlc')
             put(f'{name}/{place.format(a=a, b=b)}/romfs/x.nsp', b'not a game')
         put(f'{name}/.listing', b'base\n')
+    # 27: a collection, of three programs: the largest of the game's isn't the largest of its update's
+    g, u, a, b = ids(27)
+    put('Collection/G.nsp', nsp(title(GAME, g, programs=((0, 0x100), (1, 0x2000), (3, 0x4000)))))
+    put('Collection/U.nsp', nsp(title(UPDATE, u, 65536, programs=((0, 0x100), (1, 0x6000), (3, 0x1000)))))
     print(f'NSP card made in {card}')
 
 

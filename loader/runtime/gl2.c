@@ -1042,4 +1042,15 @@ void *nx2_override(const char *name) {
     return NULL;
 #endif
 }
+
+// What nx2_override reads from the game's folder is read the first time a name needs it. For a name no module of the start imports,
+// that is when a module loaded as the game runs has its imports bound: on a thread of the game's, where fopen ends the program
+// (345-0012; the log of a game whose main is a stub and whose module has the rest, 2026-12-30). So each is asked for once here.
+void nx2_override_ready(void) {
+    extern void nx2_nvn_files(void);  // (nvnwatch.c)
+    nx2_nvn_files();
+    nx2_override("_ZN2nn4util9VSNPrintfEPcmPKcSt9__va_list");         // (said)
+    nx2_override("_ZN2nn5swkbd14InlineKeyboard8FinalizeEv");          // (swkbd)
+    nx2_override("(no name of any module's)");                        // (native, silentaudio, nfptry)
+}
 #endif

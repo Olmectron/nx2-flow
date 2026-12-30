@@ -64,4 +64,10 @@ void *nx2_override(const char *name) {
     }
     return NULL;
 }
+
+// (nogpu and nvnnative read now: a module loaded as the game runs asks on a thread of the game's, where fopen ends the program)
+void nx2_override_ready(void) {
+    extern void nx2_nvn_files(void);  // (nvnwatch.c)
+    nx2_nvn_files();
+}
 #endif

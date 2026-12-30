@@ -13,7 +13,7 @@ static void game_is(const char *card, const char *name, u64 title, const char *u
     static Opened o, u;
     snprintf(path, sizeof path, "%s/nx2-flow/games/%s", card, name);
     memset(aocs, 0, sizeof aocs), naocs = 0, nfiles_open = 1;
-    check(!file_open(&files[0], path) && !nsp_open(&files[0], &o, 0) && o.title == title, "its own title", name);
+    check(!file_open(&files[0], path) && !nsp_open(&files[0], &o, 0, 0) && o.title == title, "its own title", name);
     beside_listed(path, title);
     const int found = !find_update(title, at, sizeof at, &u);
     check(found == (update_name != NULL), "an update, or none", name);
@@ -64,6 +64,16 @@ static void folder_is(const char *card, const char *name, u32 packages, u32 addo
     for (u32 k = 0; k < naocs; k++) free(aocs[k].loose);
     free(toc), nstreams = 1;
 }
+// A collection: the program started is the game's largest, and its update's is of the same number, not the update's largest
+static void collection_is(const char *card, u64 title, u64 program) {
+    char path[1024];
+    static Opened o, u;
+    snprintf(path, sizeof path, "%s/nx2-flow/games/Collection/G.nsp", card);
+    check(!file_open(&files[0], path) && !nsp_open(&files[0], &o, 0, 0) && o.program.title == program && o.programs == 3, "its largest program", "Collection");
+    snprintf(path, sizeof path, "%s/nx2-flow/games/Collection/U.nsp", card);
+    check(!file_open(&files[1], path) && !nsp_open(&files[1], &u, title | 0x800, o.program.title) && u.program.title == program, "its update's same program", "Collection");
+    check(!nsp_open(&files[1], &u, title | 0x800, title | 7) && u.program.title == (title | 1), "the largest, with none of that number", "Collection");
+}
 int main(int argc, char **argv) {
     if (argc != 2) return 1;
     char k[1024];
@@ -74,6 +84,7 @@ int main(int argc, char **argv) {
     game_is(argv[1], "Whole/All.nsp", 0x0100000000030000, "All.nsp", 65536, 1);
     game_is(argv[1], "Card/dump.xci", 0x0100000000090000, "u.nsp", 65536, 0);
     game_is(argv[1], "Stray/S.nsp", 0x0100000000070000, NULL, 0, 0);
+    collection_is(argv[1], 0x01000000001B0000, 0x01000000001B0003);
     folder_is(argv[1], "Loose Game/game", 2, 0, 1, 1, 1);
     folder_is(argv[1], "Image Game/base", 2, 0, 1, 0, 0);
     folder_is(argv[1], "Code Game/Game", 2, 0, 1, 1, 2);  // (2: neither)

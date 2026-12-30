@@ -639,6 +639,7 @@ typedef struct {
     int has_exefs, has_romfs, sparse_program;
     u64 title;
     u32 version;
+    int programs;  // (how many program NCAs it has)
     int games;  // (how many games were met that were each the largest so far: only for the log)
 } Opened;
 
@@ -714,7 +715,8 @@ static u64 meta_program(const Meta *m) {  // (its program's size: 0 when it has 
 // The title opened from a container, an NSP or a game card's image, that may hold several: `want` (an update's id for an update, a
 // game's for a game), or, 0, the game with the largest program. One whose metas can't be read, or that doesn't name its NCAs by
 // their ids, is taken as holding one title, as NSPs do.
-static int nsp_open(NspFile *f, Opened *o, u64 want) {
+// program: of an update for a title of several programs (a collection's games, ids ...000, ...001 and on), the one to take: the game's own
+static int nsp_open(NspFile *f, Opened *o, u64 want, u64 program) {
     memset(o, 0, sizeof *o);
     static PfsEntry list[LIST_MAX];
     const int n = container_list(f, list, LIST_MAX);
@@ -741,15 +743,23 @@ static int nsp_open(NspFile *f, Opened *o, u64 want) {
         if (m.kind == META_GAME) o->games++;
     }
     if (want && metas && !picked) return -1;
-    int by_id = 0;
+    int by_id = 0, programs = 0;
     for (int k = 0; k < n && picked && !by_id; k++) by_id = meta_has(&pick, list[k].name);
     for (int k = 0; k < n; k++) {
         if (!ends_with(list[k].name, ".nca") || (by_id && !meta_has(&pick, list[k].name))) continue;
         if (nca_open(&nca, f, list[k].at, list[k].size, (const u8 (*)[32])tickets, ntickets)) continue;
-        if (nca.type == 0 && (!o->has_program || nca.size > o->program.size)) o->program = nca, o->has_program = 1;
+        // (the largest; but one of the program asked for before any other: another program's patch over these files is nonsense)
+        if (nca.type == 0) {
+            const int better = !o->has_program                         ? 1
+                               : program && nca.title != o->program.title && (nca.title == program || o->program.title == program) ? nca.title == program
+                                                                       : nca.size > o->program.size;
+            if (better) o->program = nca, o->has_program = 1;
+            programs++;
+        }
         else if (nca.type == 2 && !o->has_control) o->control = nca, o->has_control = 1;
         else if (nca.type == 1 && !o->has_meta) o->meta = nca, o->has_meta = 1;
     }
+    o->programs = programs;
     return o->has_program ? 0 : -1;
 }
 static int nsp_sections(Opened *o) {
@@ -1126,7 +1136,7 @@ static int find_update(u64 title, char *out, size_t room, Opened *upd) {
         memset(&f, 0, sizeof f);
         if (file_open(&f, path)) continue;
         static Opened o;
-        const int ok = !nsp_open(&f, &o, want) && o.has_meta && o.title == want;
+        const int ok = !nsp_open(&f, &o, want, 0) && o.has_meta && o.title == want;
         file_close(&f);
         if (ok && (!found || o.version > best)) {
             best = o.version, found = 1;
@@ -1273,7 +1283,7 @@ int nx2_nsp_build(const char *named, const char *keys_path, u8 **toc_out, u64 *t
         return -1;
     }
     nfiles_open = 1;
-    if (nsp_open(&files[0], &game, which) || nsp_sections(&game)) {
+    if (nsp_open(&files[0], &game, which, 0) || nsp_sections(&game)) {
         nx2_log("[nsp] %s: no program that can be read in it\n", path);
         return -1;
     }
@@ -1284,16 +1294,20 @@ int nx2_nsp_build(const char *named, const char *keys_path, u8 **toc_out, u64 *t
     const u64 title = game.has_meta ? game.title : game.program.title;
     nx2_log("[nsp] the game %x, version %u: program NCA of %u MB, keygen %u%s\n", title, (u64)game.version, game.program.size >> 20,
             (u64)game.program.key_index + 1, game.has_romfs && game.romfs.packed ? ", its files kept compressed" : "");
+    if (game.programs > 1)
+        nx2_log("[nsp] it has %u programs, and one is started: %x, the largest\n", (u64)game.programs, game.program.title);
     char upath[1024];
     static Opened u;
     beside_listed(path, title);
     if (!find_update(title, upath, sizeof upath, &u)) {
-        if (file_open(&files[1], upath) || nsp_open(&files[1], &update, (title & ~0xFFFull) | 0x800) || nsp_sections(&update) || !update.has_exefs || !update.has_romfs ||
+        if (file_open(&files[1], upath) || nsp_open(&files[1], &update, (title & ~0xFFFull) | 0x800, game.program.title) || nsp_sections(&update) || !update.has_exefs || !update.has_romfs ||
             (update.romfs.patch && !game.has_romfs) || (!update.romfs.patch && !game.sparse_program)) {
             nx2_log("[nsp] the update %s couldn't be read: the game is opened without it\n", upath);
         } else {
             nfiles_open = 2, with_update = 1;
             nx2_log("[nsp] its update: %s, version %u\n", upath, (u64)update.version);
+            if (update.programs > 1 || update.program.title != game.program.title)
+                nx2_log("[nsp] the update has %u program(s): %x is taken for the game's %x\n", (u64)update.programs, update.program.title, game.program.title);
         }
     }
     if (!game.has_exefs && !with_update) {
