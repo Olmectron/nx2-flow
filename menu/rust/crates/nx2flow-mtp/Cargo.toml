@@ -1,0 +1,5 @@
+[package]
+name = "nx2flow-mtp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

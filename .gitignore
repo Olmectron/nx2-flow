@@ -4,3 +4,5 @@ __pycache__/
 *.o
 *.elf
 *.map
+menu/rust/target/
+.DS_Store

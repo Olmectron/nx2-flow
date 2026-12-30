@@ -32,7 +32,7 @@ TARGET   := nx2-flow
 TITLE    := nx2-flow
 VERSION  := 0.9.2
 OUT      := out
-SOURCES  := app covers diagnostics images library nup transfer nup_health extract compat_extract main_switch gpu style sound parts usb_switch pc_switch media plugins standin banner ctr
+SOURCES  := app covers diagnostics images library nup transfer nup_health extract compat_extract main_switch gpu modern_ui modern_theme style sound parts usb_switch pc_switch media plugins standin banner ctr
 # The rules for a NUP file kept in parts are the game loader's own header: one place for both.
 PARTS    := ../loader/runtime
 HEADERS  := $(wildcard source/*.h) $(PARTS)/nupparts.h $(PARTS)/nup_title.h $(PARTS)/lz4b.h $(PARTS)/nup_toc.h
@@ -58,7 +58,8 @@ DEFINES  := -D__SWITCH__ -D__SWITCH2__ -DNX2FLOW_VERSION=\"$(VERSION)\"
 LIBDIRS  := $(PORTLIBS) $(LIBNX) $(DEVKITPRO)/portlibs/switch
 # (the GPU: OpenGL ES through EGL, linked in from the Switch 2 portlibs: Mesa over OunceVK. gpu.cpp)
 GL       := $(DEVKITPRO)/portlibs/switch2
-LIBS     := $(FFMPEG) -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx
+RUST_LIB := rust/target/aarch64-unknown-none/release/libnx2flow_modern.a
+LIBS     := $(FFMPEG) $(RUST_LIB) -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx
 endif
 
 INCLUDES := -I$(GL)/include $(foreach dir,$(LIBDIRS),-I$(dir)/include) -Isource -I$(PARTS)
@@ -191,8 +192,8 @@ $(OUT):
 $(OUT)/%.o: source/%.cpp $(HEADERS) | $(OUT)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(OUT)/$(TARGET).elf: $(OBJECTS)
-	$(CXX) $(LDFLAGS) $^ $(LIBPATHS) $(LIBS) -o $@
+$(OUT)/$(TARGET).elf: $(OBJECTS) $(if $(filter switch1,$(CONSOLE)),,$(RUST_LIB))
+	$(CXX) $(LDFLAGS) $(OBJECTS) $(LIBPATHS) $(LIBS) -o $@
 
 # (made again when the version here changes: the homebrew menu shows it)
 $(OUT)/$(TARGET).nacp: Makefile | $(OUT)
@@ -201,7 +202,7 @@ $(OUT)/$(TARGET).nacp: Makefile | $(OUT)
 $(OUT)/$(TARGET).nro: $(OUT)/$(TARGET).elf $(OUT)/$(TARGET).nacp icon.jpg
 	$(TOOLS)/elf2nro $< $@ --nacp=$(OUT)/$(TARGET).nacp --icon=icon.jpg
 
-PREVIEW_SOURCES := preview/main.cpp source/app.cpp source/covers.cpp source/diagnostics.cpp source/images.cpp source/library.cpp source/nup.cpp source/nup_health.cpp source/style.cpp source/sound.cpp source/parts.cpp source/media.cpp source/plugins.cpp source/standin.cpp source/banner.cpp source/ctr.cpp
+PREVIEW_SOURCES := preview/main.cpp source/app.cpp source/modern_ui.cpp source/modern_theme.cpp source/covers.cpp source/diagnostics.cpp source/images.cpp source/library.cpp source/nup.cpp source/nup_health.cpp source/style.cpp source/sound.cpp source/parts.cpp source/media.cpp source/plugins.cpp source/standin.cpp source/banner.cpp source/ctr.cpp
 HOSTCC   ?= gcc
 PREVIEW_QJS := $(foreach q,$(QJS_C),$(OUT)/preview/qjs/$(q).o)
 # (the zstd that reads RVZ files, for a disc's banner: its decompression only)

@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nx2flow-mtp",
+    "crates/nx2flow-usbmtp",
+    "crates/nx2flow-gl",
+    "crates/nx2flow-modern",
+]
+
+[workspace.package]
+version = "0.9.2"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,14 @@
+[package]
+name = "nx2flow-modern"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "nx2flow_modern"
+crate-type = ["staticlib"]
+
+[dependencies]
+nx2flow-mtp = { path = "../nx2flow-mtp" }
+nx2flow-usbmtp = { path = "../nx2flow-usbmtp" }
+nx2flow-gl = { path = "../nx2flow-gl" }
