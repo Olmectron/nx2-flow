@@ -81,7 +81,8 @@ jobs:
             A fork of [Olmectron/nx2-flow](https://github.com/Olmectron/nx2-flow) that finds and reads more games:
 
             - NSP and XCI files are told by what they hold (with `/switch/prod.keys`), not by their names.
-            - A game's update and DLC can be in other folders of the games folder, as `Game/Update/`.
+            - A game can be kept as `Game/base/`, `Game/updates/` and `Game/dlc/`, with or without its `[title id]`.
+            - A game's update and DLC can also be in other folders of the games folder.
             - An unpacked game and its unpacked update are one game, also with loose files in `romfs/`.
             - Files in parts, or a stray file named `1`, no longer hide a folder's games.
 
@@ -94,6 +95,10 @@ jobs:
             Merge the folders and replace the files: the menu and the game loader go together, and an older
             loader doesn't load updates and DLC in other folders. Saves and settings are kept.
 
-            Not supported: `.nsz` and `.xcz` files, and an update or DLC in a NUP file of its own.
+            Not supported: `.nsz` and `.xcz` files, an update or DLC in a NUP file of its own, and an unpacked
+            game with its update or DLC in an NSP.
+
+            Not tried on a console yet. A NUP of Super Mario Bros. Wonder with its Switch 2 update is known to
+            crash at launch in 0.9.2, and that is not fixed here.
 
             Verify your download against `SHA256SUMS`.

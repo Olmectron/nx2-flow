@@ -1480,7 +1480,7 @@ static u8 *whole_file(const char *p, u32 most, u32 *size) {  // (a small file, r
 // add-on's NSP beside a game's NSP is. Kanso's unpacked folder keeps each as aoc/<its index, 4 digits>.romfs: that is read too, so
 // one copy of a game on the card serves both.
 typedef struct {
-    char names[AOC_MAX * 2][24];
+    char names[AOC_MAX * 2][160];
     int n;
 } AocNames;
 static void aoc_name(const char *name, int dir, void *ctx) {
@@ -1488,9 +1488,8 @@ static void aoc_name(const char *name, int dir, void *ctx) {
     if (a->n < AOC_MAX * 2 && strlen(name) < sizeof a->names[0]) snprintf(a->names[a->n++], sizeof a->names[0], "%s", name);
     (void)dir;
 }
-static void folder_addons(const char *root, u64 title) {
-    char dir[1024];
-    snprintf(dir, sizeof dir, "%s/aoc", root);
+static u64 id_in_name(const char *s);
+static void folder_addons(const char *dir, u64 title) {
     static AocNames listed;
     listed.n = 0;
     if (list_folder(dir, aoc_name, &listed) < 0) return;
@@ -1507,7 +1506,7 @@ static void folder_addons(const char *root, u64 title) {
             const u64 index = (u64)strtoul(e->d_name, NULL, 10);
             if (index && index <= 0xFFF) id = base + index, kanso = 1;
         }
-        if (!kanso && (e->d_name[0] == '.' || !end || *end || end - e->d_name != 16)) continue;
+        if (!kanso && (e->d_name[0] == '.' || !end || *end || end - e->d_name != 16) && !(id = id_in_name(e->d_name))) continue;  // ("Name [<id>]" too)
         if (((id ^ base) & 0x00FFFFFFFFFFF000ull) || !(id & 0xFFF)) {
             nx2_log("[folder] aoc/%s isn't one of this game's add-ons (theirs are %x and on): left out\n", e->d_name, base + 1);
             continue;
@@ -1596,8 +1595,9 @@ static int loose_romfs(const char *root, u32 package) {
     loose_dirs[package][0] = 0;
     return 0;
 }
-// the folder of the game's unpacked update, as the menu told it (beside.txt): 0 when there is one
-static int update_folder(u64 title, char *out, size_t room) {
+// the folder of the game's unpacked update, or (addons) that of its unpacked add-on content, "Game/dlc/", as the menu told it
+// (beside.txt): 0 when there is one
+static int told_folder(u64 title, int addons, char *out, size_t room) {
     beside.n = 0;
     if (!beside.names) beside.names = malloc(BESIDE_MAX * sizeof *beside.names);
     if (!beside.names) return -1;
@@ -1611,7 +1611,8 @@ static int update_folder(u64 title, char *out, size_t room) {
         any = any || is_dir(p);
         struct stat st;
         snprintf(p, sizeof p, "%s/romfs.bin", beside.names[k]);
-        if (!any && stat(p, &st)) continue;
+        any = any || !stat(p, &st);
+        if (any == addons) continue;
         return snprintf(out, room, "%s", beside.names[k]) < (int)room ? 0 : -1;
     }
     return -1;
@@ -1686,7 +1687,12 @@ int nx2_folder_build(const char *path, u8 **toc_out, u64 *toc_size_out, u32 *npa
             while (q[name_len] && q[name_len] != '\n' && q[name_len] != '\r') name_len++;
         }
     }
-    if (!title && (title = id_in_name(base_name(root)))) from = "its folder's name";
+    // (its folder's name, else one of the two it is in, "Game [<id>]/base": as the menu does)
+    snprintf(p, sizeof p, "%s", root);
+    for (int above = 0; above < 3 && !title && strchr(p, '/'); above++) {
+        if ((title = id_in_name(base_name(p)))) from = "its folder's name";
+        *strrchr(p, '/') = 0;
+    }
     if (!title) {
         nx2_log("[folder] %s: no main.npdm in exefs/, no info.txt or direct.txt that says it: the game's title isn't known\n", root);
         return -1;
@@ -1709,7 +1715,7 @@ int nx2_folder_build(const char *path, u8 **toc_out, u64 *toc_size_out, u32 *npa
     // its update, unpacked in a folder of its own: its code in place of the game's, its files over the game's
     u32 first_aoc = 1;
     char up[900];
-    if (!remote && !update_folder(title, up, sizeof up) && strcmp(up, root)) {
+    if (!remote && !told_folder(title, 0, up, sizeof up) && strcmp(up, root)) {
         const int up_whole = romfs_bin(up, &update_romfs);
         const int up_loose = up_whole > 0 && loose_romfs(up, 1);
         snprintf(p, sizeof p, "%s/exefs", up);
@@ -1733,7 +1739,9 @@ int nx2_folder_build(const char *path, u8 **toc_out, u64 *toc_size_out, u32 *npa
         nx2_log("[folder] its update: %s (%s, %s)\n", up, up_code ? "its code" : "no code", !up_whole ? "romfs.bin" : up_loose ? "romfs/" : "no files");
     }
     naocs = 0;
-    folder_addons(root, title);
+    snprintf(p, sizeof p, "%s/aoc", root);
+    folder_addons(p, title);
+    if (!remote && !told_folder(title, 1, up, sizeof up)) folder_addons(up, title);
     for (u32 k = 0; k < naocs; k++) {
         char root_name[16];
         snprintf(root_name, sizeof root_name, "aoc%u", (unsigned)k);

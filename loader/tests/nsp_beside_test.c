@@ -22,7 +22,7 @@ static void game_is(const char *card, const char *name, u64 title, const char *u
     check(naocs == addons, "its add-on content", name);
 }
 // An unpacked game: the packages its table has (the game, then its update's folder), and which of them have their files loose
-static void folder_is(const char *card, const char *name, u32 packages, int code, int loose0, int loose1) {
+static void folder_is(const char *card, const char *name, u32 packages, u32 addons, int code, int loose0, int loose1) {
     char path[1024];
     u8 *toc = NULL;
     u64 toc_size = 0, size = 0;
@@ -33,8 +33,9 @@ static void folder_is(const char *card, const char *name, u32 packages, int code
     memset(&t, 0, sizeof t), facts_len = 0, nstreams = 1;
     check(!nx2_folder_build(path, &toc, &toc_size, &n, &size), "it is read", name);
     if (!toc) return;
-    check(n == packages, "the game and its update", name);
-    for (u32 k = 0; k < n; k++) {
+    check(n == packages + addons, "the game, its update and its add-on content", name);
+    for (u32 k = packages; k < n; k++) check(toc[0x30 + 0x40 * k + 24] == 2, "add-on content", name);
+    for (u32 k = 0; k < packages && k < n; k++) {
         const u8 *p = toc + 0x30 + 0x40 * k;
         u64 title;
         u32 exefs, romfs;
@@ -58,10 +59,13 @@ int main(int argc, char **argv) {
     game_is(argv[1], "Whole/All.nsp", 0x0100000000030000, "All.nsp", 65536, 1);
     game_is(argv[1], "Card/dump.xci", 0x0100000000090000, "u.nsp", 65536, 0);
     game_is(argv[1], "Stray/S.nsp", 0x0100000000070000, NULL, 0, 0);
-    folder_is(argv[1], "Loose Game/game", 2, 1, 1, 1);
-    folder_is(argv[1], "Image Game/base", 2, 1, 0, 0);
-    folder_is(argv[1], "Code Game/Game", 2, 1, 1, 2);  // (2: neither)
-    folder_is(argv[1], "Two/One [01000000000F0000]", 1, 1, 1, 0);
+    folder_is(argv[1], "Loose Game/game", 2, 0, 1, 1, 1);
+    folder_is(argv[1], "Image Game/base", 2, 0, 1, 0, 0);
+    folder_is(argv[1], "Code Game/Game", 2, 0, 1, 1, 2);  // (2: neither)
+    folder_is(argv[1], "Two/One [01000000000F0000]", 1, 0, 1, 1, 0);
+    folder_is(argv[1], "Kept Loose [0100000000140000]/base", 2, 2, 1, 1, 1);
+    folder_is(argv[1], "Kept Bare [0100000000150000]/base", 2, 0, 1, 1, 2);
+    game_is(argv[1], "Kept NSP [0100000000130000]/base/x.nsp", 0x0100000000130000, "2.nsp", 131072, 2);
     // names: of a file in parts the first alone, from 0 or 1; a folder of parts; none twice
     beside.n = 0, strcpy(beside.dir, "/g");
     static const struct { const char *name; int dir, taken; } names[] = {

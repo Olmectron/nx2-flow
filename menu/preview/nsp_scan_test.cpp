@@ -43,6 +43,7 @@ struct Want {
     bool starts;
     long long version; // (its update's)
     const char* update_folder = "";
+    const char* addon_folder = "";
 };
 const Want kWanted[] = {
     {"Plain/one.nsp", "0100000000010000", "one", "Plain/a new.nsp", 2, 1, true, 131072},
@@ -65,6 +66,14 @@ const Want kWanted[] = {
     {"Two/Two [0100000000100000]", "0100000000100000", "Two", "", 0, 0, true, -1},
     {"Packed/Party.nsp", "0100000000120000", "Party", "", 0, 1, true, -1},
     {"Packed/Party update.nsz", "0100000000120800", "Party update", "", 0, 1, false, -1},
+    {"Kept NSP [0100000000130000]/base/x.nsp", "0100000000130000", "Kept NSP", "Kept NSP [0100000000130000]/updates/2.nsp", 2, 1, true, 131072},
+    {"Kept Loose [0100000000140000]/base", "0100000000140000", "Kept Loose", "", 2, 0, true, -1, "Kept Loose [0100000000140000]/updates",
+     "Kept Loose [0100000000140000]/dlc"},
+    {"Kept Bare [0100000000150000]/base", "0100000000150000", "Kept Bare", "", 0, 0, true, -1, "Kept Bare [0100000000150000]/updates/1.1"},
+    {"Kept Unread [0100000000160000]/base/x.nsp", "0100000000160000", "Kept Unread", "Kept Unread [0100000000160000]/updates/x [0100000000160000].nsp",
+     1, 1, true, -1},
+    {"Kept Mixed [0100000000170000]/base", "0100000000170000", "Kept Mixed", "", 0, 0, true, -1},
+    {"Kept Mixed [0100000000170000]/updates/x.nsp", "0100000000170800", "x", "", 0, 1, false, -1},
     {"Whole Update", "0100000000110000", "Whole Update", "", 0, 0, true, -1},
 };
 
@@ -85,6 +94,7 @@ void Compare(const std::vector<Flow::Game>& games, const char* when) {
         Check(it->title == w.title, at + " title \"" + it->title + "\"");
         Check(it->update == (*w.update ? dir + w.update : std::string{}), at + " update " + it->update);
         Check(it->update_folder == (*w.update_folder ? dir + w.update_folder : std::string{}), at + " update's folder " + it->update_folder);
+        Check(it->addon_folder == (*w.addon_folder ? dir + w.addon_folder : std::string{}), at + " DLC's folder " + it->addon_folder);
         Check(it->form != Flow::Game::Form::Folder || it->loader_folder == w.starts, at + " the game loader runs it");
         Check(it->addons == w.dlc, at + " DLC " + std::to_string(it->addons));
         Check(it->parts.size() == w.parts, at + " parts " + std::to_string(it->parts.size()));
@@ -116,7 +126,7 @@ int main(int argc, char** argv) {
     // What the game loader is told of (loader/tests/nsp_beside_test.c goes on from these files)
     for (const Flow::Game& g : games) {
         Check(Flow::WriteBeside(g), g.path + " told to the loader");
-        Check(Flow::Exists(g.Folder() + "/beside.txt") == (!g.update.empty() || !g.addon_files.empty() || !g.update_folder.empty()), g.path + " beside.txt");
+        Check(Flow::Exists(g.Folder() + "/beside.txt") == (!g.update.empty() || !g.addon_files.empty() || !g.update_folder.empty() || !g.addon_folder.empty()), g.path + " beside.txt");
     }
     Check(Flow::NewerUpdate("/a/G v65536.nsp", "/a/G v131072.nsp") && !Flow::NewerUpdate("/a/G [v131072].nsp", "/a/G [v65536].nsp"),
           "versions in names are numbers");

@@ -281,18 +281,15 @@ Magic MagicOf(const std::string& path) {
     return is;
 }
 
-/// Whether a folder's name says that what is in it is an update: "Update", "Game upd 1.2", or an update's title id (its end is 800).
-bool UpdateNamed(const std::string& name) {
-    if ((IdInName(name) & 0xFFF) == 0x800) {
-        return true;
-    }
+/// Whether a name has one of these words, set apart from the rest.
+bool HasWord(const std::string& name, std::initializer_list<const char*> words) {
     std::string word;
     for (const char c : Lower(name) + " ") {
         if (std::isalpha(static_cast<unsigned char>(c))) {
             word += c;
             continue;
         }
-        if (word == "update" || word == "updates" || word == "upd") {
+        if (std::any_of(words.begin(), words.end(), [&](const char* w) { return word == w; })) {
             return true;
         }
         word.clear();
@@ -300,12 +297,47 @@ bool UpdateNamed(const std::string& name) {
     return false;
 }
 
+/// Whether a folder's name says that what is in it is an update: "updates", "Game upd 1.2", or an update's title id (its end is 800).
+bool UpdateNamed(const std::string& name) {
+    return (IdInName(name) & 0xFFF) == 0x800 || HasWord(name, {"update", "updates", "upd"});
+}
+/// ... add-on content ("dlc"), or the game itself ("base").
+bool AddonNamed(const std::string& name) {
+    return HasWord(name, {"dlc", "dlcs", "addon", "addons", "aoc"});
+}
+bool BaseNamed(const std::string& name) {
+    const std::string low = Lower(name);
+    return low == "base" || low == "base game" || low == "basegame";
+}
+
+/// A game kept as "Game/base/", "Game/updates/" and "Game/dlc/": which of them a path is in, and the game's folder. The names on the way
+/// from the games folder say it, the last of them that does ("Updates/Game/base/x.nsp" is a game).
+struct Place {
+    enum Role { None, Base, Update, Addon } role{None};
+    std::string home; // (the game's folder, a path of the card; of None, the folder it is in)
+};
+Place PlaceOf(const std::string& games_folder, const std::string& path) {
+    Place place;
+    place.home = path.substr(0, path.rfind('/'));
+    for (std::size_t end = place.home.size(); end > games_folder.size();) {
+        const std::size_t slash = path.rfind('/', end - 1);
+        const std::string name = path.substr(slash + 1, end - slash - 1);
+        place.role = BaseNamed(name) ? Place::Base : UpdateNamed(name) ? Place::Update : AddonNamed(name) ? Place::Addon : Place::None;
+        if (place.role != Place::None) {
+            place.home = path.substr(0, slash);
+            break;
+        }
+        end = slash;
+    }
+    return place;
+}
+
 /// The containers in a folder and, `deeper` levels down, in the folders in it that aren't one
 /// themselves. What a container is, whole or in parts, is for Nup::Entry to say.
 /// taken: the files of the containers found until now (a part is listed once, with its first).
 /// others: the game folders and NSP files met on the way.
 void FindGames(const std::string& folder, int deeper, bool nameless_asked, std::vector<Find>& out, std::set<std::string>& taken,
-               std::vector<Other>* others = nullptr, bool files_only = false) {
+               std::vector<Other>* others = nullptr, bool files_only = false, bool in_update = false) {
     std::vector<std::string> files;
     const std::vector<std::string> folders = ListFolders(folder, &files);
     const std::string dir = OnCard(folder);
@@ -372,7 +404,8 @@ void FindGames(const std::string& folder, int deeper, bool nameless_asked, std::
             }
             continue;
         }
-        if (others && UpdateNamed(name) && (Exists(inside + "/exefs/main") || Exists(inside + "/romfs.bin") || IsFolder(inside + "/romfs"))) {
+        const bool of_update = in_update || UpdateNamed(name); // ("updates/1.2/" is one too)
+        if (others && of_update && (Exists(inside + "/exefs/main") || Exists(inside + "/romfs.bin") || IsFolder(inside + "/romfs"))) {
             others->push_back({inside, true, {}, false, true}); // (an unpacked update of its code alone, or its files alone)
             continue;
         }
@@ -398,7 +431,7 @@ void FindGames(const std::string& folder, int deeper, bool nameless_asked, std::
             }
         }
         if (n != 0 && deeper > 0) {
-            FindGames(inside, deeper - 1, true, out, taken, others); // (what else is in it; what was taken isn't listed again)
+            FindGames(inside, deeper - 1, true, out, taken, others, false, of_update); // (what else is in it; what was taken isn't listed again)
         }
     }
 }
@@ -531,7 +564,13 @@ Game ReadFolderGame(const std::string& card_path) {
         game.title_id = NpdmId(npdm);
     }
     if (!game.title_id) {
-        game.title_id = IdInName(game.file); // (no main.npdm: the folder's name, "Game [0100ABCD12345000]"; the game loader does the same)
+        // (no main.npdm: the folder's name, "Game [0100ABCD12345000]", else that of one of the two it is in, "Game [...]/base"; the game
+        // loader does the same)
+        std::string at = card_path;
+        for (int up = 0; up < 3 && !game.title_id && at.rfind('/') != std::string::npos; ++up) {
+            game.title_id = IdInName(at.substr(at.rfind('/') + 1));
+            at.resize(at.rfind('/'));
+        }
     }
     // (its program's own word: a 32-bit game, whatever else was said, runs only in place of a 32-bit title)
     if (npdm.size() > 0x0C && std::memcmp(npdm.data(), "META", 4) == 0 && !(npdm[0x0C] & 1)) {
@@ -843,8 +882,30 @@ std::size_t SharedFolders(const std::string& a, const std::string& b) {
 
 /// The NSPs of updates and add-on content put with their games', and all that is to be listed moved to `games`. What a file is, its
 /// own metas say (ReadContents); its ticket's id or its name, only when they couldn't be read.
-void TakeNsps(std::vector<Game>& nsps, std::vector<Game>& games) {
+void TakeNsps(std::vector<Game>& nsps, std::vector<Game>& games, const std::string& games_folder = {}) {
     ReadContents(nsps);
+    for (Game& nsp : nsps) {
+        // (not read, for want of a key: the folder it is in says what it is, "Game [0100ABCD12345000]/updates/", if any does)
+        if (!nsp.contents.empty() || nsp.Remote()) {
+            continue;
+        }
+        const Place place = PlaceOf(games_folder, nsp.path);
+        std::uint64_t id = place.role == Place::None ? 0 : IdInName(place.home.substr(place.home.rfind('/') + 1)) & ~0xFFFull;
+        if (!id && place.role == Place::Update) {
+            id = nsp.title_id & ~0xFFFull; // (an update's name may have the game's id)
+        }
+        if (!id) {
+            continue;
+        }
+        if (place.role == Place::Addon) {
+            nsp.title_id = (nsp.title_id & ~0xFFFull) == id + 0x1000 ? nsp.title_id : id + 0x1000;
+            nsp.contents.push_back({nsp.title_id, ~0u, Content::Addon});
+        } else {
+            nsp.title_id = place.role == Place::Update ? id | 0x800 : id;
+            nsp.contents.push_back({nsp.title_id, ~0u, place.role == Place::Update ? Content::Update : Content::Base});
+        }
+        nsp.id = Hex16(nsp.title_id);
+    }
     std::vector<std::set<std::uint64_t>> addons(nsps.size());
     std::vector<bool> is_base(nsps.size()), taken(nsps.size());
     for (std::size_t n = 0; n < nsps.size(); ++n) {
@@ -946,6 +1007,11 @@ void NameFromFolder(Game& game, const std::string& games_folder) {
     if (game.title != own) {
         return; // (told by its own data)
     }
+    if (const Place place = PlaceOf(games_folder, game.form == Game::Form::Folder ? game.path + "/" : game.path);
+        place.role == Place::Base && place.home.size() > games_folder.size()) {
+        game.title = PlainName(place.home.substr(place.home.rfind('/') + 1) + ".x"); // ("Game/base/x.nsp" is Game)
+        return;
+    }
     std::vector<std::string> on_the_way = Split(Under(games_folder, game.path), '/');
     std::string name = own;
     const auto nothing = [&] {
@@ -979,7 +1045,7 @@ void PairFolders(std::vector<Game>& games, const std::string& games_folder, cons
         const std::vector<std::string> names = Split(Under(games_folder, g.path), '/');
         return std::any_of(names.begin(), names.end(), UpdateNamed);
     };
-    const auto parent = [](const Game& g) { return g.path.substr(0, g.path.rfind('/')); };
+    const auto home = [&](const Game& g) { return PlaceOf(games_folder, g.path + "/").role == Place::None ? g.path.substr(0, g.path.rfind('/')) : PlaceOf(games_folder, g.path + "/").home; };
     std::map<std::size_t, std::size_t> newest; // (a game: its update)
     std::set<std::size_t> gone;
     for (std::size_t u = 0; u < games.size(); ++u) {
@@ -993,7 +1059,7 @@ void PairFolders(std::vector<Game>& games, const std::string& games_folder, cons
             }
             const bool same = games[u].title_id && (games[u].title_id & ~0xFFFull) == (games[b].title_id & ~0xFFFull);
             // (an update that has no main.npdm says no id: it is the one game's that is beside it)
-            const bool next = !games[u].title_id && parent(games[u]) == parent(games[b]) && parent(games[u]) != games_folder;
+            const bool next = !games[u].title_id && home(games[u]) == home(games[b]) && home(games[u]) != games_folder;
             beside += next;
             const std::size_t shared = SharedFolders(games[u].path, games[b].path);
             if ((same || next) && (of == games.size() || shared > closest)) {
@@ -1017,6 +1083,26 @@ void PairFolders(std::vector<Game>& games, const std::string& games_folder, cons
         games[of].note += " + Update";
         if (!games[u].version.empty()) {
             games[of].version = games[u].version;
+        }
+    }
+    for (Game& game : games) {
+        // (its add-on content, "Game/dlc/<title id>/romfs.bin", as in a folder's own aoc/)
+        if (!pairs(game) || !game.loader_folder || !game.title_id || update(game) || home(game) == games_folder) {
+            continue;
+        }
+        for (const std::string& name : ListFolders(home(game))) {
+            const std::string at = home(game) + "/" + name;
+            if (!AddonNamed(name) || at == game.path) {
+                continue;
+            }
+            for (const std::string& one : ListFolders(at)) {
+                game.addons += (IdInName(one) & ~0xFFFull) == (game.title_id & ~0xFFFull) + 0x1000 && Exists(at + "/" + one + "/romfs.bin");
+            }
+            if (game.addons) {
+                game.addon_folder = at;
+                game.note += " + " + std::to_string(game.addons) + " DLC";
+                break;
+            }
         }
     }
     for (auto it = gone.rbegin(); it != gone.rend(); ++it) {
@@ -1043,6 +1129,9 @@ bool WriteBeside(const Game& game) {
     }
     if (!game.update_folder.empty()) {
         files.insert(files.begin(), game.update_folder);
+    }
+    if (!game.addon_folder.empty()) {
+        files.push_back(game.addon_folder);
     }
     if (files.empty()) {
         return !Exists(at) || std::remove(OnCard(at).c_str()) == 0;
@@ -1368,8 +1457,17 @@ std::vector<Game> ScanGames(const std::string& games_folder, bool only_there) {
         }
     }
     PairFolders(games, games_folder, updates_only);
-    TakeNsps(nsps, games);
+    TakeNsps(nsps, games, games_folder);
     for (Game& game : games) {
+        // (an update or add-on content in an NSP, and its game unpacked: nothing here puts the two together)
+        if (game.form == Game::Form::Nsp && !game.contents.empty() && !game.error.empty() && !PackedNamed(game.path) &&
+            std::none_of(game.contents.begin(), game.contents.end(), [](const Content& c) { return c.kind == Content::Base; })) {
+            const Content& c = game.contents[0];
+            const std::uint64_t of = (c.title & ~0xFFFull) - (c.kind == Content::Addon ? 0x1000 : 0);
+            if (std::any_of(games.begin(), games.end(), [&](const Game& g) { return g.form == Game::Form::Folder && (g.title_id & ~0xFFFull) == of; })) {
+                game.error = std::string{c.kind == Content::Update ? "update" : "add-on content"} + " NSP of an unpacked game: unpack it too, or use the game's NSP";
+            }
+        }
         if (game.form == Game::Form::Folder || game.form == Game::Form::Nsp) {
             NameFromFolder(game, games_folder);
         }
