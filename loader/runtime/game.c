@@ -1622,6 +1622,7 @@ static void heaps_read(void) {
             char name[160] = {0};
             memcpy(name, e->name, e->name_len < sizeof name - 1 ? e->name_len : sizeof name - 1);
             if (!strstr(name, ".HeapDef.byml")) continue;
+            if (nx2_compat && strstr(name, "Ounce")) continue;  // (the Switch's program, beside the Switch 2 Edition's files)
             const int score = (strstr(name, "Ounce") ? 2 : 0) + (strstr(name, "Product") ? 1 : 0);
             if (score > best) best = score, table = e, best_rom = r;
         }
@@ -1907,7 +1908,7 @@ int nx2_game_open(const char *path) {
         if (npdm >= 0) {
             const NupFile f = nup_file((u64)npdm);
             if (!f.codec && f.size >= sizeof head) {
-                if (!base_title && !update_title && f.size <= (1u << 20)) {
+                if (f.size <= (1u << 20)) {
                     u8 *raw = nx2_big_alloc(f.size, 0);
                     if (raw && !nup_read(f.at, raw, f.size)) {
                         memcpy(head, raw, sizeof head), got_head = 1;
@@ -1923,14 +1924,14 @@ int nx2_game_open(const char *path) {
                 u8 *packed = nx2_big_alloc(f.kept, 0), *raw = nx2_big_alloc(f.size, 0);
                 if (packed && raw && !nup_read(f.at, packed, f.kept) && ZSTD_decompress(raw, f.size, packed, f.kept) == f.size) {
                     memcpy(head, raw, sizeof head), got_head = 1;
-                    if (!base_title && !update_title) npdm_pid = nx2_npdm_program_id(raw, (size_t)f.size);
+                    npdm_pid = nx2_npdm_program_id(raw, (size_t)f.size);
                 }
                 nx2_big_free(raw), nx2_big_free(packed);
             } else if (f.codec == 2 && f.size >= sizeof head && f.size <= (1u << 20) && f.kept && f.kept <= (2u << 20)) {
                 u8 *scratch = nx2_big_alloc(NX2_LZ4B_MAX_BLOCK, 0), *raw = nx2_big_alloc(f.size, 0);
                 if (scratch && raw && !nx2_lz4b_read_whole(lz4b_nup_read, NULL, f.at, f.kept, raw, f.size, scratch)) {
                     memcpy(head, raw, sizeof head), got_head = 1;
-                    if (!base_title && !update_title) npdm_pid = nx2_npdm_program_id(raw, (size_t)f.size);
+                    npdm_pid = nx2_npdm_program_id(raw, (size_t)f.size);
                 }
                 nx2_big_free(raw), nx2_big_free(scratch);
             }
@@ -1994,6 +1995,23 @@ int nx2_game_open(const char *path) {
         if (!nx2_compat && nup.nsp && (title >> 56) == 0x01 && strcmp(no, "off")) {
             nx2_compat = 1;
             nx2_log("[game] a Switch game's NSP or unpacked folder (%016x): run with the Switch 2's code for Switch games\n", title);
+        }
+        // (a NUP of such a title whose program is the Switch's, as a dump of a Switch 2 Edition has: its program's own id says it, 0100...,
+        // where the edition's Switch 2 program has 0400..., menu/source/kind.h. Started without that code, one ended itself before its
+        // first picture; 2026-12-30. Only with the modules on the card: without them it is started as before)
+        if (!nx2_compat && !nup.nsp && (title >> 56) == 0x01 && (npdm_pid >> 56) == 0x01 && strcmp(no, "off")) {
+            struct stat st;
+            int there = 1;
+            for (int j = 0; j < 3; j++) {
+                char module[64];
+                snprintf(module, sizeof module, "sdmc:/nx2-flow/compat/compat%d.nso.zst", j);
+                there = there && !stat(module, &st);
+            }
+            nx2_compat = there;
+            nx2_log(there ? "[game] the NUP file's program is the Switch's (%016x), not a Switch 2's: run with the Switch 2's code for Switch games "
+                            "(game.cfg compat=off leaves it out)\n"
+                          : "[game] the NUP file's program is the Switch's (%016x), not a Switch 2's, and the Switch 2's code for Switch games isn't in "
+                            "/nx2-flow/compat/: started without it, and it may end at once\n", npdm_pid);
         }
         if (nx2_compat && !strcmp(no, "off")) nx2_compat = 0, nx2_log("[game] game.cfg compat=off\n");
     }
@@ -2487,8 +2505,10 @@ int nx2_game_open(const char *path) {
         }
         for (u32 j = k; j < end; j++) {
             const Package p = nup_package(aoc_pkgs[j]);
-            if (p.romfs == NONE) continue;
-            if (lay_nup(r, p.romfs, 0, 0)) {
+            const char *loose = nup.nsp ? nx2_folder_loose(aoc_pkgs[j]) : NULL;  // (an unpacked add-on's romfs/)
+            if (p.romfs == NONE && !loose) continue;
+            if ((p.romfs != NONE && lay_nup(r, p.romfs, 0, 0)) ||
+                (loose && lay_card(r, fsdevGetDeviceFileSystem("sdmc"), loose + (strncmp(loose, "sdmc:", 5) ? 0 : 5), 0, 1))) {
                 nx2_log("[game] add-on content %u (package %u): its files couldn't be listed\n", (u64)index, (u64)aoc_pkgs[j]);
                 return -1;
             }

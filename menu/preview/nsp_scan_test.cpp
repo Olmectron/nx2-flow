@@ -74,6 +74,9 @@ const Want kWanted[] = {
      1, 1, true, -1},
     {"Kept Mixed [0100000000170000]/base", "0100000000170000", "Kept Mixed", "", 0, 0, true, -1},
     {"Kept Mixed [0100000000170000]/updates/x.nsp", "0100000000170800", "x", "", 0, 1, false, -1},
+    {"LooseById_v1.1.0/base", "0100000000180000", "LooseById", "", 2, 0, true, -1, "LooseById_v1.1.0/updates", "LooseById_v1.1.0/dlc"},
+    {"Loose By Number v2.0/base", "0100000000190000", "Loose By Number", "", 2, 0, true, -1, "Loose By Number v2.0/updates", "Loose By Number v2.0/dlc"},
+    {"Loose ROM/base", "01000000001a0000", "Loose ROM", "", 1, 0, true, -1, "Loose ROM/updates", "Loose ROM/dlc"},
     {"Whole Update", "0100000000110000", "Whole Update", "", 0, 0, true, -1},
 };
 

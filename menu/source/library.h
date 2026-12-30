@@ -105,7 +105,7 @@ struct Game {
     long long update_number{-1};  // Nsp: the version (its meta's number) of the update it has, in its file or in `update`; -1: not known.
     bool card_dump{};             // Nsp: a game card's dump (XCI), not an NSP.
     bool loader_folder{};         // Folder: exefs/main and romfs.bin (one file or its parts) or romfs/: the game loader can run it too.
-    std::string addon_folder;     // Folder: its add-on content's, unpacked beside it ("Game/dlc/<its title id>/romfs.bin").
+    std::string addon_folder;     // Folder: its add-on content's, unpacked beside it ("Game/dlc/<its title id>/romfs/").
     std::string update_folder;    // Folder: its update's, unpacked beside it (exefs/, romfs.bin or romfs/): the game loader lays it over.
     // Folder: the same game's NUP, NSP or game card's dump, also on the card (listed with it, not by itself): to be deleted
     // when the user says so, or (a NUP) run by the game loader where LayeredFS can't be used.

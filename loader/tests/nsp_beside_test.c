@@ -22,6 +22,7 @@ static void game_is(const char *card, const char *name, u64 title, const char *u
     check(naocs == addons, "its add-on content", name);
 }
 // An unpacked game: the packages its table has (the game, then its update's folder), and which of them have their files loose
+static int loose_dlc;  // (whether the next game's add-on content is loose)
 static void folder_is(const char *card, const char *name, u32 packages, u32 addons, int code, int loose0, int loose1) {
     char path[1024];
     u8 *toc = NULL;
@@ -34,7 +35,20 @@ static void folder_is(const char *card, const char *name, u32 packages, u32 addo
     check(!nx2_folder_build(path, &toc, &toc_size, &n, &size), "it is read", name);
     if (!toc) return;
     check(n == packages + addons, "the game, its update and its add-on content", name);
-    for (u32 k = packages; k < n; k++) check(toc[0x30 + 0x40 * k + 24] == 2, "add-on content", name);
+    u32 seen = 0;
+    for (u32 k = packages; k < n; k++) {
+        const u8 *p = toc + 0x30 + 0x40 * k;
+        u64 title;
+        u32 romfs;
+        memcpy(&title, p, 8), memcpy(&romfs, p + 16, 4);
+        const char *loose = nx2_folder_loose(k);
+        const u32 number = (u32)(title & 0xFFF);  // (in the order the card lists them: game.c puts them in theirs)
+        check(p[24] == 2 && number && number <= addons && !(seen >> number & 1), "add-on content, each number once", name);
+        seen |= 1u << (number & 31);
+        check((romfs == NONE) == (loose != NULL) && (loose != NULL) == loose_dlc, "its files, loose or in romfs.bin", name);
+        check(!loose || is_dir(loose), "its romfs/ is there", name);
+    }
+    check(nx2_folder_loose(n) == NULL, "no more of them", name);
     for (u32 k = 0; k < packages && k < n; k++) {
         const u8 *p = toc + 0x30 + 0x40 * k;
         u64 title;
@@ -47,6 +61,7 @@ static void folder_is(const char *card, const char *name, u32 packages, u32 addo
     }
     // (the loader keeps a game's table for as long as it runs, one game a run: here there is another after it)
     for (u32 k = 1; k < nstreams; k++) free((void *)streams[k]);
+    for (u32 k = 0; k < naocs; k++) free(aocs[k].loose);
     free(toc), nstreams = 1;
 }
 int main(int argc, char **argv) {
@@ -65,6 +80,10 @@ int main(int argc, char **argv) {
     folder_is(argv[1], "Two/One [01000000000F0000]", 1, 0, 1, 1, 0);
     folder_is(argv[1], "Kept Loose [0100000000140000]/base", 2, 2, 1, 1, 1);
     folder_is(argv[1], "Kept Bare [0100000000150000]/base", 2, 0, 1, 1, 2);
+    loose_dlc = 1;
+    folder_is(argv[1], "LooseById_v1.1.0/base", 2, 2, 1, 1, 1);
+    folder_is(argv[1], "Loose By Number v2.0/base", 2, 2, 1, 1, 1);
+    folder_is(argv[1], "Loose ROM/base", 2, 1, 1, 1, 1);
     game_is(argv[1], "Kept NSP [0100000000130000]/base/x.nsp", 0x0100000000130000, "2.nsp", 131072, 2);
     // names: of a file in parts the first alone, from 0 or 1; a folder of parts; none twice
     beside.n = 0, strcpy(beside.dir, "/g");

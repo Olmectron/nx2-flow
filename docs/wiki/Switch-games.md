@@ -32,7 +32,8 @@ kind: an unpacked game can't take its update or DLC from an NSP.
 **An unpacked update** (`exefs/` and `romfs.bin` or `romfs/`, or only one of them) goes in a folder beside the unpacked game's, named
 `Update` or with the update's title id (it ends in `800`): `Game/game/` and `Game/update/`, or `Game/[0100...0800]/`. The two are
 shown as one game. The game loader runs the update's code and lays its files over the game's; LayeredFS uses the game's folder alone.
-Its unpacked DLC can be beside it too, as `Game/dlc/<the DLC's title id>/romfs.bin`.
+Its unpacked DLC can be beside it too, as `Game/dlc/<the DLC's title id>/romfs/` (or `romfs.bin`). A folder named by the DLC's number,
+`Game/dlc/1/`, works too; files right in `Game/dlc/romfs/` are taken for the first DLC.
 Loose files are read from the SD card only, not from a USB drive or a PC.
 
 **Compressed files** (`.nsz`, `.xcz`) can't be read: they are listed with the reason. Unpack them to NSP or XCI on a computer.

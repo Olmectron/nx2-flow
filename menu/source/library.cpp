@@ -332,12 +332,15 @@ Place PlaceOf(const std::string& games_folder, const std::string& path) {
     return place;
 }
 
+/// Whether a folder has a game's files: romfs.bin, or loose in romfs/.
+bool HasRomfs(const std::string& folder) { return Exists(folder + "/romfs.bin") || IsFolder(folder + "/romfs"); }
+
 /// The containers in a folder and, `deeper` levels down, in the folders in it that aren't one
 /// themselves. What a container is, whole or in parts, is for Nup::Entry to say.
 /// taken: the files of the containers found until now (a part is listed once, with its first).
 /// others: the game folders and NSP files met on the way.
 void FindGames(const std::string& folder, int deeper, bool nameless_asked, std::vector<Find>& out, std::set<std::string>& taken,
-               std::vector<Other>* others = nullptr, bool files_only = false, bool in_update = false) {
+               std::vector<Other>* others = nullptr, bool files_only = false, bool in_update = false, bool in_addon = false) {
     std::vector<std::string> files;
     const std::vector<std::string> folders = ListFolders(folder, &files);
     const std::string dir = OnCard(folder);
@@ -409,6 +412,10 @@ void FindGames(const std::string& folder, int deeper, bool nameless_asked, std::
             others->push_back({inside, true, {}, false, true}); // (an unpacked update of its code alone, or its files alone)
             continue;
         }
+        const bool of_addon = in_addon || (AddonNamed(name) && !UpdateNamed(name));
+        if (others && of_addon && HasRomfs(inside)) {
+            continue; // (unpacked add-on content, "dlc/<its title id>/romfs/": its game's, PairFolders. No game is among its files)
+        }
         Find one;
         const int n = Nup::Entry(dir, name, true, one.found);
         if (n > 0) {
@@ -431,7 +438,7 @@ void FindGames(const std::string& folder, int deeper, bool nameless_asked, std::
             }
         }
         if (n != 0 && deeper > 0) {
-            FindGames(inside, deeper - 1, true, out, taken, others, false, of_update); // (what else is in it; what was taken isn't listed again)
+            FindGames(inside, deeper - 1, true, out, taken, others, false, of_update, of_addon); // (what else is in it; what was taken isn't listed again)
         }
     }
 }
@@ -1001,6 +1008,17 @@ std::string Under(const std::string& games_folder, const std::string& path) {
 }
 
 /// "Game/base.nsp", "Game/game/", "Game/Base/game.nsp": a name that says nothing of which game it is gives way to its folder's.
+/// A name without the version at its end: "Game_v1.1.0", "Game v2.0". ("Game 2" is left as it is.)
+std::string WithoutVersion(const std::string& name) {
+    const std::size_t at = name.find_last_of(" _-");
+    if (at == std::string::npos || at == 0 || at + 2 >= name.size() || (name[at + 1] | 32) != 'v' ||
+        name.find_first_not_of("0123456789.", at + 2) != std::string::npos) {
+        return name;
+    }
+    const std::string kept = name.substr(0, name.find_last_not_of(" _-", at) + 1);
+    return kept.empty() ? name : kept;
+}
+
 void NameFromFolder(Game& game, const std::string& games_folder) {
     static const char* const kSaysNothing[] = {"game", "base", "base game", "basegame", "main", "app", "application", "rom"};
     const std::string own = game.form == Game::Form::Folder ? PlainName(game.file + ".x") : PlainName(game.file);
@@ -1009,7 +1027,7 @@ void NameFromFolder(Game& game, const std::string& games_folder) {
     }
     if (const Place place = PlaceOf(games_folder, game.form == Game::Form::Folder ? game.path + "/" : game.path);
         place.role == Place::Base && place.home.size() > games_folder.size()) {
-        game.title = PlainName(place.home.substr(place.home.rfind('/') + 1) + ".x"); // ("Game/base/x.nsp" is Game)
+        game.title = WithoutVersion(PlainName(place.home.substr(place.home.rfind('/') + 1) + ".x")); // ("Game_v1.1.0/base/x.nsp" is Game)
         return;
     }
     std::vector<std::string> on_the_way = Split(Under(games_folder, game.path), '/');
@@ -1086,17 +1104,25 @@ void PairFolders(std::vector<Game>& games, const std::string& games_folder, cons
         }
     }
     for (Game& game : games) {
-        // (its add-on content, "Game/dlc/<title id>/romfs.bin", as in a folder's own aoc/)
+        // (its add-on content, "Game/dlc/<title id>/", as in a folder's own aoc/, or named by its number; or "Game/dlc/" itself, of
+        // which nothing says the number: the loader takes it for the first)
         if (!pairs(game) || !game.loader_folder || !game.title_id || update(game) || home(game) == games_folder) {
             continue;
         }
         for (const std::string& name : ListFolders(home(game))) {
             const std::string at = home(game) + "/" + name;
-            if (!AddonNamed(name) || at == game.path) {
+            if (!AddonNamed(name) || UpdateNamed(name) || at == game.path) {
                 continue;
             }
             for (const std::string& one : ListFolders(at)) {
-                game.addons += (IdInName(one) & ~0xFFFull) == (game.title_id & ~0xFFFull) + 0x1000 && Exists(at + "/" + one + "/romfs.bin");
+                const std::uint64_t id = IdInName(one);
+                const bool number = !one.empty() && one.size() <= 4 && one.find_first_not_of("0123456789") == std::string::npos &&
+                                    std::atoi(one.c_str()) > 0 && std::atoi(one.c_str()) <= 0xFFF;
+                const bool its = (id & 0xFFF) && (id & 0x00FFFFFFFFFFF000ull) == ((game.title_id & 0x00FFFFFFFFFFF000ull) + 0x1000);
+                game.addons += (number || its) && HasRomfs(at + "/" + one);
+            }
+            if (!game.addons && HasRomfs(at)) {
+                game.addons = 1;
             }
             if (game.addons) {
                 game.addon_folder = at;
@@ -1131,7 +1157,7 @@ bool WriteBeside(const Game& game) {
         files.insert(files.begin(), game.update_folder);
     }
     if (!game.addon_folder.empty()) {
-        files.push_back(game.addon_folder);
+        files.push_back(game.addon_folder + "/"); // (the "/" at its end says which of the two folders it is)
     }
     if (files.empty()) {
         return !Exists(at) || std::remove(OnCard(at).c_str()) == 0;
