@@ -68,20 +68,23 @@ public:
     void Start();
     /// A screen of what a long piece of work is doing: its title, the last line it said, how many files so far.
     void DrawProgress(SwitchFrontend::Ui::Canvas& c, const std::string& title, const std::string& line, int files, float seconds);
+    void DrawProgressModern(const std::string& title, const std::string& line, int files, float seconds);
     /// Settings > Progress screens (on by default).
     bool ProgressScreens() const { return progress_screens; }
     Request Update(const Input& in, float dt);
     Request UpdateInner(const Input& in, float dt);
     void Draw(SwitchFrontend::Ui::Canvas& c);
+    /// Renders the active screen via the modern Rust GLES2 UI (`renderer=modern`), falling back to `fallback_canvas` for video/style previews.
+    void DrawModern(SwitchFrontend::Ui::Canvas& fallback_canvas);
     /// The settings as they stand, written if they changed (the caller is about to leave).
     void Finish();
     /// Seconds the caller should rest after showing a frame. Not zero while a file is moving:
     /// drawing takes the processor from the threads that move it.
     float FramePause() const;
-    /// menu.cfg's "renderer": "auto" (the GPU, unless it failed before), "gpu" or "software".
+    /// menu.cfg's "renderer": "modern" (default on Switch 2), "auto", "gpu" or "software".
     std::string RendererSetting() const { return renderer; }
-    /// What draws the menu now: the GPU, or software (`why_not`: why the GPU isn't used, when it isn't by choice).
-    void SetRenderer(bool on_gpu, const std::string& why_not);
+    /// What draws the menu now: the modern Rust GPU UI, classic GPU, or software (`why_not`: why the GPU isn't used).
+    void SetRenderer(bool on_gpu, const std::string& why_not, bool on_modern = false);
     void SetFrameRate(float fps) { frame_rate = fps; }
     /// This menu's own path (`sdmc:/...nro`), as the homebrew loader gave it: a plugin's {menu}.
     void SetSelf(const std::string& path) { self_nro = path; }
@@ -379,6 +382,15 @@ private:
     std::string renderer{"auto"};
     std::string self_nro;
     bool gpu_now{};
+    bool modern_now{};
+    // 0 = Grid (6x2), 1 = Compact (8x3), 2 = Docket, 3 = Cover Flow, 4 = List Detail
+    int modern_layout{0};
+    static constexpr int kModernLayoutCount = 5;
+    static const char* ModernLayoutName(int mode);
+    void StepModernLayout(int dir);
+    int modern_dock_focus{-1};
+    int ModernCols() const { return 6; }
+    int ModernRows() const { return modern_layout == 1 ? 4 : 3; }
     std::string gpu_why_not;
     bool show_fps{};
     bool show_labels{true}; // (Settings: the pad's buttons named on the menu's)
@@ -571,6 +583,7 @@ private:
     void SaveViews();
     /// games made again from the library for the view (and folder) shown; `keep`: the path to stay selected.
     void BuildView(const std::string& keep = {});
+    void SetView(int index);
     void StepView(int dir);
     std::string ViewKey() const;
     void OpenViews();
@@ -863,6 +876,27 @@ private:
     LogPreview log_preview;
     std::vector<std::string> log_wrapped;
     int log_scroll{};
+
+    // Clean read-only row/metadata builders shared with modern_ui.cpp (avoid duplicating business logic).
+    const char* SheetCatName(int cat) const;
+    const char* SettingsCatName(int cat) const;
+    bool SettingsCatHasSep(int cat) const;
+    bool IsSheetStartCat(int cat) const;
+    bool IsSheetTroubleCat(int cat) const;
+    bool IsSettingsViewsCat(int cat) const;
+    std::vector<Row> BuildFilesRows() const;
+    std::vector<Row> BuildDupsRows() const;
+    std::vector<Row> BuildBackupsRows() const;
+    std::vector<Row> BuildPickGameRows() const;
+    std::vector<Row> BuildPickFolderRows() const;
+    std::vector<Row> BuildPlaceRows() const;
+    std::vector<Row> BuildComboButtonsRows() const;
+    std::vector<std::pair<std::string, int>> BuildHealthLines() const;
+    std::string ModernTransferCapText() const;
+    std::string ModernHostSummary(bool& warn) const;
+    std::string ModernSheetTag(int cat) const;
+    std::string ModernSheetBanner(std::string& head, std::string& body, int& tone) const;
+    int ModernHeroCache(const Game& game, std::string& out_path) const;
 };
 
 } // namespace Flow

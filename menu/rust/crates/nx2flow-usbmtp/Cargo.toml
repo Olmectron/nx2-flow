@@ -1,0 +1,8 @@
+[package]
+name = "nx2flow-usbmtp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nx2flow-mtp = { path = "../nx2flow-mtp" }

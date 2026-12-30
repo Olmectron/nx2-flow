@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "app.h"
+#include "modern_ffi.h"
 #include "standin.h"
 #include "banner.h"
 #include "sound.h"
@@ -808,9 +809,15 @@ void App::LoadSettings() {
     use_net = Value(cfg, "network") == "on" || source_pc;
     whole_romfs = Value(cfg, "whole") != "off";
     renderer = Value(cfg, "renderer");
+#ifdef __SWITCH2__
+    if (renderer != "modern" && renderer != "gpu" && renderer != "software" && renderer != "auto") {
+        renderer = "modern";
+    }
+#else
     if (renderer != "gpu" && renderer != "software") {
         renderer = "auto";
     }
+#endif
     show_fps = Value(cfg, "fps") == "on";
     endless = Value(cfg, "endless") != "off";
     show_labels = Value(cfg, "labels") != "off";
@@ -835,6 +842,20 @@ void App::LoadSettings() {
     covers_shown = Value(cfg, "covers") != "hidden";
     cases = Value(cfg, "cases") != "off";
     light = Value(cfg, "theme") == "light";
+    const std::string mlayout = Value(cfg, "modern_layout");
+    if (mlayout == "grid") {
+        modern_layout = 0;
+    } else if (mlayout == "compact") {
+        modern_layout = 1;
+    } else if (mlayout == "docket") {
+        modern_layout = 2;
+    } else if (mlayout == "carousel") {
+        modern_layout = 3;
+    } else if (mlayout == "list") {
+        modern_layout = 4;
+    } else {
+        modern_layout = Value(cfg, "modern_grid") == "compact" ? 1 : 0;
+    }
     transfer_kbps = Number(Value(cfg, "transfer_kbps"), 0);
     transfer_block_kb = Number(Value(cfg, "transfer_block_kb"), 1024);
     transfer_queue = Number(Value(cfg, "transfer_queue"), 8);
@@ -896,6 +917,9 @@ void App::SaveSettings() {
     }
     cfg["cases"] = cases ? "on" : "off";
     cfg["theme"] = light ? "light" : "dark";
+    static const char* const kModernLayoutKeys[] = {"grid", "compact", "docket", "carousel", "list"};
+    cfg["modern_layout"] = kModernLayoutKeys[std::clamp(modern_layout, 0, kModernLayoutCount - 1)];
+    cfg.erase("modern_grid");
     // The receiver's four numbers are always written, so that whoever opens the file finds them.
     cfg["transfer_kbps"] = std::to_string(transfer_kbps);
     cfg["transfer_block_kb"] = std::to_string(transfer_block_kb);
@@ -908,6 +932,7 @@ void App::SaveSettings() {
 }
 
 void App::Finish() {
+    nx2_mtp_stop();
     Media::Close();
     Media::StopPictures();
     StopUsbScan();
@@ -2250,7 +2275,9 @@ void App::BuildView(const std::string& keep) {
         };
         // (folders, where the style shows them: what is in one isn't at the top)
         // (folders only in a grid style that says it shows them)
-        const bool shows_folders = !styles.empty() && styles[style].folders && (styles[style].arrange || styles[style].navigation == "grid");
+        const bool shows_folders = modern_now
+            ? true
+            : (!styles.empty() && styles[style].folders && (styles[style].arrange || styles[style].navigation == "grid"));
         const bool folders = shows_folders && !v.folders.empty();
         const std::string root = CardRoot();
         if (shows_folders && !root.empty()) {
@@ -2304,6 +2331,24 @@ void App::BuildView(const std::string& keep) {
     slots_for.clear();
 }
 
+void App::SetView(int index) {
+    if (views.empty() || index < 0 || index >= static_cast<int>(views.size())) {
+        return;
+    }
+    if (index == view || views[index].hidden || !ViewMissing(views[index]).empty()) {
+        return;
+    }
+    StopViewScan();
+    view = index;
+    open_group.clear();
+    BuildView();
+    if (!modern_now) {
+        FitStyle(true);
+    }
+    settings_changed = true;
+    Notice("View: " + views[view].name + " (" + Count(games.size(), "item", "items") + ")");
+}
+
 void App::StepView(int dir) {
     if (views.empty()) {
         return;
@@ -2316,18 +2361,13 @@ void App::StepView(int dir) {
             break; // (a hidden one is passed over; a plugin's whose program isn't on the card too)
         }
     }
-    if (next == view || views[next].hidden || !ViewMissing(views[next]).empty()) {
-        return;
-    }
-    view = next;
-    open_group.clear();
-    BuildView();
-    FitStyle(true);
-    settings_changed = true;
-    Notice("View: " + views[view].name + " (" + Count(games.size(), "item", "items") + ")");
+    SetView(next);
 }
 
 bool App::ShelfLoops() const {
+    if (modern_now) {
+        return false;
+    }
     // (endless where the games run from side to side; not a pile, whose games go under the floor)
     return endless && games.size() > 1 && !styles.empty() && styles[style].endless;
 }
@@ -2355,8 +2395,9 @@ float App::FramePause() const {
     return 0.0f;
 }
 
-void App::SetRenderer(bool on_gpu, const std::string& why_not) {
+void App::SetRenderer(bool on_gpu, const std::string& why_not, bool on_modern) {
     gpu_now = on_gpu;
+    modern_now = on_modern;
     gpu_why_not = why_not;
     if (!on_gpu && renderer != "software" && !why_not.empty()) {
         Notice("Using software renderer: " + why_not, true);
@@ -2422,7 +2463,10 @@ Request App::UpdateInner(const Input& in, float dt) {
         pointer_x = in.px, pointer_y = in.py;
     } else if (pointer_on) {
         pointer_idle += dt;
-        if (!in.pointer || pointer_idle > 8.0f || in.a || in.left || in.right || in.up || in.down) {
+        const bool pad_used = in.a || in.b || in.x || in.y || in.l || in.r || in.zl || in.zr ||
+                              in.plus || in.minus || in.lstick || in.rstick ||
+                              in.left || in.right || in.up || in.down;
+        if (!in.pointer || pointer_idle > 8.0f || pad_used) {
             pointer_on = false;
         }
     }
@@ -2440,11 +2484,12 @@ Request App::UpdateInner(const Input& in, float dt) {
         return {};
     }
     if (in.touch || touch_was) {
+        const bool released = !in.touch && touch_was;
         if (Request r = UpdateTouch(in); r.kind != Request::Kind::None) {
             return r;
         }
-        if (in.touch || !touch_was) {
-            // (a finger on the screen: nothing else this frame)
+        if (in.touch || released) {
+            return {};
         }
     }
     if (mode == Mode::Launch && !launch_intro && pointer_on && ask == Ask::None) {
@@ -2729,6 +2774,92 @@ Request App::UpdateShelf(const Input& in) {
             return r;
         }
     }
+    if (modern_now) {
+        // CocoonFE-style home: unified bottom control bar, no endless bounce, no dock focus trap.
+        modern_dock_focus = -1;
+        if (in.l || in.r) {
+            StepView(in.r ? 1 : -1);
+            return {};
+        }
+        if (in.minus) {
+            return DoAction("settings");
+        }
+        if (in.plus) {
+            return DoAction("transfer");
+        }
+        if (in.lstick || in.rstick) {
+            StepModernLayout(in.rstick ? 1 : -1);
+            return {};
+        }
+        if (in.b && !open_group.empty()) {
+            const std::string was = GroupOut();
+            BuildView(was);
+            return {};
+        }
+        const int count = static_cast<int>(games.size());
+        if (count == 0) {
+            return {};
+        }
+        selected = std::clamp(selected, 0, count - 1);
+        if (in.x) {
+            return DoAction("modern_options");
+        } else if (in.y) {
+            return DoAction("modern_info");
+        } else if (in.a) {
+            return ChooseGame(games[selected]);
+        }
+        if (modern_layout == 2 || modern_layout == 3) {
+            // Docket / Cover Flow: horizontal 1D strip, strictly clamped (no endless bounce).
+            if (in.left || in.right) {
+                selected = std::clamp(selected + (in.right ? 1 : -1), 0, count - 1);
+                flipped = false;
+            } else if (in.zl || in.zr) {
+                selected = std::clamp(selected + (in.zr ? 5 : -5), 0, count - 1);
+                flipped = false;
+            }
+            return {};
+        }
+        if (modern_layout == 4) {
+            // List Detail: vertical 1D browser.
+            if (in.up && selected > 0) {
+                --selected;
+                flipped = false;
+            } else if (in.down && selected < count - 1) {
+                ++selected;
+                flipped = false;
+            } else if (in.zl || in.zr) {
+                selected = std::clamp(selected + (in.zr ? 10 : -10), 0, count - 1);
+                flipped = false;
+            }
+            return {};
+        }
+        const int cols = ModernCols();
+        const int rows = ModernRows();
+        if (in.left && selected > 0) {
+            --selected;
+            flipped = false;
+        } else if (in.right && selected < count - 1) {
+            ++selected;
+            flipped = false;
+        } else if (in.up) {
+            if (selected >= cols) {
+                selected -= cols;
+                flipped = false;
+            }
+        } else if (in.down) {
+            const int cur_row = selected / cols;
+            const int last_row = (count - 1) / cols;
+            if (cur_row < last_row) {
+                selected = std::min(count - 1, selected + cols);
+                flipped = false;
+            }
+        } else if (in.zl || in.zr) {
+            const int page = cols * rows;
+            selected = std::clamp(selected + (in.zr ? page : -page), 0, count - 1);
+            flipped = false;
+        }
+        return {};
+    }
     if (in.lstick || in.rstick) {
         StepStyle(1); // (a stick pressed in: the next style)
         Notice(std::string{"Style: "} + CurStyle().name);
@@ -2744,6 +2875,9 @@ Request App::UpdateShelf(const Input& in) {
     }
     if (in.minus && carry < 0) {
         return DoAction("settings"); // (Minus: the menu's own settings, wherever the focus is)
+    }
+    if (in.plus && carry < 0) {
+        return DoAction("transfer"); // (Plus: instant access to Transfer Hub & Switch 2 USB MTP)
     }
     if (focus_buttons) {
         return UpdateButtonFocus(in);
@@ -2969,7 +3103,10 @@ Request App::UpdateButtonFocus(const Input& in) {
 
 void App::SelectHit(const Hit& h) {
     const int count = static_cast<int>(games.size());
-    if (Arranged() && h.slot >= 0 && h.slot < static_cast<int>(slots.size())) {
+    if (modern_now) {
+        modern_dock_focus = -1;
+    }
+    if (!modern_now && Arranged() && h.slot >= 0 && h.slot < static_cast<int>(slots.size())) {
         slot_sel = h.slot;
         if (slots[slot_sel] >= 0 && carry < 0) {
             selected = slots[slot_sel];
@@ -6195,9 +6332,12 @@ Request App::UpdateSheet(const Input& in) {
     if (count > 0 && sheet_cursor >= count) {
         sheet_cursor = count - 1;
     }
-    if (in.y || (in.b && sheet_on_cats)) {
+    if (in.y || in.b && (modern_now || sheet_on_cats)) {
         mode = sheet_back; // (back where they were opened from: the shelf, or the game's case brought forward)
         return {};
+    }
+    if (modern_now) {
+        sheet_on_cats = false;
     }
     if (in.b) {
         sheet_on_cats = true; // (from the rows, B goes to the categories first)
@@ -6248,7 +6388,7 @@ Request App::UpdateSheet(const Input& in) {
     if (in.left) {
         if (row && row->arrows) {
             ChangeSheet(id, -1, false);
-        } else {
+        } else if (!modern_now) {
             sheet_on_cats = true; // (a row that changes with A alone: left goes to the categories)
         }
     }
@@ -7080,8 +7220,13 @@ std::vector<App::Row> App::SettingsRows() {
                     "the game nx2-flow is open over answers. The game must have the language.",
                     true});
     rows.push_back({"Whole RomFS", whole_romfs ? "On" : "Off", kWholeHelp, true});
-    rows.push_back({"Style", styles.empty() ? std::string{"-"} : CurStyle().name,
-                    "Library layout and theme. Press A to manage styles or export one to /nx2-flow/styles/.", true});
+    if (modern_now) {
+        rows.push_back({"Layout", ModernLayoutName(modern_layout),
+                        "Modern home screen view (Grid, Compact, Docket, Cover Flow, List Detail). Also press R-Stick or L-Stick on the home screen.", true});
+    } else {
+        rows.push_back({"Style", styles.empty() ? std::string{"-"} : CurStyle().name,
+                        "Library layout and theme. Press A to manage styles or export one to /nx2-flow/styles/.", true});
+    }
     rows.push_back({"Covers", covers_shown ? "Shown" : "Hidden", "Show box art from /nx2-flow/covers/ or game icons only.", true});
     rows.push_back({"Covers as cases", cases ? "On" : "Off", "Render covers as 3D cases or flat cards.", true});
     rows.push_back({"Theme", light ? "Light" : "Dark", "", true});
@@ -7118,12 +7263,21 @@ std::vector<App::Row> App::SettingsRows() {
     rows.push_back({"Extraction", Count(files, "file", "files"),
                     "Unpack NUP, NSP, and XCI archives, split or join files for FAT32, or delete source files.",
                     false});
+#ifdef __SWITCH2__
+    const std::string renderer_name = renderer == "modern" ? "Modern" : renderer == "gpu" ? "Classic GPU" : renderer == "software" ? "Software" : "Automatic";
+    std::string renderer_help = "Modern: native 1080p Rust GLES2 UI (recommended). Classic GPU/Software: original nx2-flow UI. Takes effect next launch.";
+    if (!gpu_now && !gpu_why_not.empty()) {
+        renderer_help += " (" + gpu_why_not + ")";
+    }
+    rows.push_back({"Renderer", renderer_name + (modern_now ? " (Rust GPU)" : gpu_now ? " (GPU)" : " (Software)"), renderer_help, true});
+#else
     const std::string renderer_name = renderer == "gpu" ? "GPU" : renderer == "software" ? "Software" : "Automatic";
     std::string renderer_help = "Automatic: the GPU, unless it failed before. Software: never the GPU. Takes effect next time nx2-flow opens.";
     if (!gpu_now && !gpu_why_not.empty()) {
         renderer_help += " (" + gpu_why_not + ")";
     }
     rows.push_back({"Renderer", renderer_name + (gpu_now ? " (GPU)" : " (Software)"), renderer_help, true});
+#endif
     rows.push_back({"Show frame rate", show_fps ? "On" : "Off", "", true});
     rows.push_back({"Endless shelf", endless ? "On" : "Off", "Wrap around when scrolling past the end of horizontal shelves.", true});
     {
@@ -7202,8 +7356,9 @@ std::vector<App::Row> App::SettingsRows() {
     std::vector<Row> out;
     for (std::size_t k = 0; k < rows.size() && k < static_cast<std::size_t>(kSetRowCount); ++k) {
         const int id = static_cast<int>(k);
-        if (id == kSetSource || id == kSetSources || id == kSetViews || (id == kSetReturn && plugins.empty())) {
-            continue; // (the way back after plugins: only with a plugin on the card)
+        if (id == kSetSource || id == kSetSources || id == kSetViews || (id == kSetReturn && plugins.empty()) ||
+            (modern_now && id == kSetEndless)) {
+            continue; // (the way back after plugins: only with a plugin on the card; endless shelf: Classic only)
         }
         rows[k].id = id;
         rows[k].cat = kSetCatOf[id];
@@ -7264,7 +7419,7 @@ void App::StepSettingsCat(int dir) {
 void App::OpenSettings() {
     mode = Mode::Settings;
     settings_cursor = 0;
-    settings_on_cats = true; // (the categories first)
+    settings_on_cats = !modern_now; // (modern Cocoon UI: tabs across the top, rows focused right away)
 }
 
 void App::ChangeSetting(int row, int dir, bool press) {
@@ -7310,6 +7465,10 @@ void App::ChangeSetting(int row, int dir, bool press) {
         whole_romfs = !whole_romfs;
         break;
     case kSetShelf: {
+        if (modern_now) {
+            StepModernLayout(dir < 0 ? -1 : 1);
+            return;
+        }
         if (press) {
             OpenStyles();
             return;
@@ -7429,6 +7588,17 @@ void App::ChangeSetting(int row, int dir, bool press) {
         }
         return;
     case kSetRenderer: {
+#ifdef __SWITCH2__
+        static const char* const choices[] = {"modern", "auto", "gpu", "software"};
+        int at = renderer == "modern" ? 0 : renderer == "auto" ? 1 : renderer == "gpu" ? 2 : 3;
+        at = (at + (dir < 0 ? 3 : 1)) % 4;
+        renderer = choices[at];
+        if (renderer == "modern" || renderer == "auto") {
+            std::remove(OnCard("/nx2-flow/.modern-failed").c_str());
+        } else if (renderer == "gpu") {
+            std::remove(OnCard("/nx2-flow/.gpu-failed").c_str());
+        }
+#else
         static const char* const choices[] = {"auto", "gpu", "software"};
         int at = renderer == "gpu" ? 1 : renderer == "software" ? 2 : 0;
         at = (at + (dir < 0 ? 2 : 1)) % 3;
@@ -7436,6 +7606,7 @@ void App::ChangeSetting(int row, int dir, bool press) {
         if (renderer == "gpu") {
             std::remove(OnCard("/nx2-flow/.gpu-failed").c_str()); // (tried again: a failure before is forgotten)
         }
+#endif
         Notice("Renderer change takes effect on next launch");
         break;
     }
@@ -7532,13 +7703,16 @@ void App::UpdateSettings(const Input& in) {
     const std::vector<Row> rows = SettingsPage();
     const int count = static_cast<int>(rows.size());
     settings_cursor = std::clamp(settings_cursor, 0, std::max(0, count - 1));
-    if (in.minus || (in.b && settings_on_cats)) {
+    if (in.minus || (in.b && (modern_now || settings_on_cats))) {
         mode = Mode::Shelf;
         Finish();
         if (!views.empty() && view_games_for.empty() && !ViewFrom(views[view]).empty()) {
             BuildView(Selected() ? Selected()->path : std::string{}); // (a view's folders cut short by Finish: read again)
         }
         return;
+    }
+    if (modern_now) {
+        settings_on_cats = false;
     }
     if (in.b) {
         settings_on_cats = true; // (from the rows, B goes to the categories first)
@@ -7548,7 +7722,9 @@ void App::UpdateSettings(const Input& in) {
         // (a view's row, or a folder's: as on the views' screen; left on a row that has no arrows: the categories)
         const int k = rows[settings_cursor].id - kSetViewRow;
         if (in.left && !rows[settings_cursor].arrows) {
-            settings_on_cats = true;
+            if (!modern_now) {
+                settings_on_cats = true;
+            }
             return;
         }
         Input act;
@@ -7595,7 +7771,7 @@ void App::UpdateSettings(const Input& in) {
     if (in.left) {
         if (row.arrows) {
             ChangeSetting(row.id, -1, false);
-        } else {
+        } else if (!modern_now) {
             settings_on_cats = true; // (a row that changes with A alone: left goes to the categories)
         }
     }
@@ -8048,6 +8224,14 @@ void App::OpenTransfer() {
     tuning.rcvbuf_kb = transfer_rcvbuf_kb;
     tuning.split_mb = transfer_split_mb;
     Transfer::Start(tuning);
+#ifdef __SWITCH2__
+    {
+        char mtp_err[96] = {};
+        if (nx2_mtp_start(0x2C, -2, mtp_err, sizeof(mtp_err)) != 0 && mtp_err[0] != '\0') {
+            Notice(std::string("USB MTP: ") + mtp_err, true);
+        }
+    }
+#endif
     Platform::KeepAwake(true);
     const Transfer::State state = Transfer::Look();
     transfer_files_before = state.files;
@@ -8061,7 +8245,11 @@ void App::OpenTransfer() {
 }
 
 void App::LeaveTransfer() {
-    const std::uint32_t files = Transfer::Look().files - transfer_files_before;
+    Nx2MtpStatus mtp{};
+    nx2_mtp_get_status(&mtp);
+    const std::uint32_t mtp_files = static_cast<std::uint32_t>(mtp.total_files);
+    nx2_mtp_stop();
+    const std::uint32_t files = (Transfer::Look().files - transfer_files_before) + mtp_files;
     Transfer::Stop();
     Platform::KeepAwake(false);
     mode = transfer_back;
@@ -8092,6 +8280,21 @@ void App::UpdateTransfer(const Input& in, float dt) {
         transfer_seen = state.done;
         transfer_since = 0.0f;
     }
+#ifdef __SWITCH2__
+    if (in.y) {
+        if (nx2_mtp_is_active()) {
+            nx2_mtp_stop();
+            Notice("USB MTP stopped");
+        } else {
+            char mtp_err[96] = {};
+            if (nx2_mtp_start(0x2C, -2, mtp_err, sizeof(mtp_err)) == 0) {
+                Notice("USB MTP started");
+            } else {
+                Notice(std::string("USB MTP: ") + (mtp_err[0] ? mtp_err : "failed to start"), true);
+            }
+        }
+    }
+#endif
     if (in.b || in.zl) {
         if (state.busy) {
             PutQuestion(Ask::LeaveTransfer, "Transfer in progress",
@@ -8225,6 +8428,285 @@ void App::Draw(Canvas& c) {
             font.Draw(c, c.Width() - nw - 32, 105, pointer_note, 15, kColAccent);
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Clean read-only helpers shared with modern_ui.cpp
+
+const char* App::SheetCatName(int cat) const {
+    return (cat >= 0 && cat < kCatCount) ? kCatNames[cat] : "";
+}
+
+const char* App::SettingsCatName(int cat) const {
+    return (cat >= 0 && cat < kSetCatCount) ? kSetCatNames[cat] : "";
+}
+
+bool App::SettingsCatHasSep(int cat) const {
+    return cat == kSetCatFirstLook;
+}
+
+bool App::IsSheetStartCat(int cat) const {
+    return cat == kCatStart;
+}
+
+bool App::IsSheetTroubleCat(int cat) const {
+    return cat == kCatTrouble;
+}
+
+bool App::IsSettingsViewsCat(int cat) const {
+    return cat == kSetCatViews;
+}
+
+std::string App::ModernTransferCapText() const {
+    return CapText(transfer_kbps);
+}
+
+std::string App::ModernHostSummary(bool& warn) const {
+    warn = HostNeedsWarning(host);
+    return FormatHostSummary(host);
+}
+
+std::string App::ModernSheetTag(int cat) const {
+    if (cat != kCatPerf && cat != kCatOverlay) {
+        return {};
+    }
+    if (selected < 0 || selected >= static_cast<int>(games.size())) {
+        return "Game loader";
+    }
+    const Game& g = games[selected];
+    return StartsLayered(g) && (g.kind ? g.kind : 1) == 4 ? "32-bit module" : "Game loader";
+}
+
+std::string App::ModernSheetBanner(std::string& head, std::string& body, int& tone) const {
+    head.clear();
+    body.clear();
+    tone = 0;
+    if (selected < 0 || selected >= static_cast<int>(games.size())) {
+        return {};
+    }
+    const Game& game = games[selected];
+    if (!StartsLayered(game)) {
+        return {};
+    }
+    const auto kb = [](std::uint64_t b) { return std::to_string(b >> 10) + " KB"; };
+    if (!lfs.usable) {
+        head = "LayeredFS unavailable", body = lfs.why, tone = 3;
+    } else if (!preview.ok) {
+        head = "No compatible donor title", body = preview.why, tone = 3;
+    } else if (preview.standin_old == 2) {
+        head = "Outdated standin.nso on SD card";
+        body = "Copy standin.nso from this release's zip to /nx2-flow/ or set Service stand-in to Off.";
+        tone = 3;
+    } else if (preview.small == 1) {
+        head = "Donor save size too small";
+        body = "Save data for " + preview.name + " (" + kb(preview.save) + ") is smaller than required (" + kb(preview.need) +
+               "). Press X to expand it, + to start anyway, or choose another donor title.";
+        tone = 2;
+    } else if (preview.small == 2) {
+        head = "Required save size unknown";
+        body = "No control metadata or SD save found. Press X to expand to " + std::to_string(preview.need >> 20) +
+               " MB or choose another donor title.";
+        tone = 2;
+    } else if (!preview.services.empty()) {
+        head = "Missing donor service permissions";
+        body = preview.name + " lacks permissions for: " + preview.services + ". Enable Service stand-in or choose another donor.";
+        tone = 2;
+    } else if (preview.bits_unknown) {
+        head = "Donor architecture unknown";
+        body = "Could not verify if " + preview.name + " is 32-bit.";
+        tone = 2;
+    } else if (preview.standin_old) {
+        head = "Outdated standin.nso on SD card";
+        body = "Copy standin.nso from this release's zip to /nx2-flow/. This game can still start.";
+        tone = 2;
+    } else {
+        std::string line = preview.self ? "Runs in place of: " + preview.name + " (own installed copy)"
+                                        : (preview.random ? "Runs in place of (random): " : "Runs in place of: ") + preview.name;
+        if (preview.card_out) {
+            line += " (game card not inserted)";
+        }
+        return line;
+    }
+    return {};
+}
+
+std::vector<App::Row> App::BuildFilesRows() const {
+    std::vector<Row> rows;
+    rows.push_back({"Once a file is unpacked", unpack_keep ? "Keep the file" : "Delete the file",
+                    "What is done with a NUP, NSP or game card file once its game is unpacked for LayeredFS.", true});
+    rows.push_back({"A game's files (romfs.bin)", romfs_parts ? "Always in parts" : "In parts when the card needs it",
+                    "On FAT32 cards, images over 4 GB are written as romfs.bin/00, 01... parts.", true});
+    for (const FileRow& r : files_list) {
+        Row row;
+        row.label = r.game.title + "  -  " + r.game.file;
+        std::string value = FileKindName(r.game) + "  " + HumanSize(r.game.size);
+        if (r.game.parts.size() > 1) {
+            value += "  " + std::to_string(r.game.parts.size()) + " parts";
+        }
+        value += r.folder.empty() ? "  -  not unpacked" : "  -  unpacked";
+        row.value = value;
+        row.check = !r.folder.empty();
+        row.help = r.game.path + (r.folder.empty() ? "" : "   (unpacked in " + r.folder + "/)");
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+std::vector<App::Row> App::BuildDupsRows() const {
+    std::vector<Row> rows;
+    for (const Dup& d : dup_list) {
+        Row row;
+        row.label = d.file.title + "  -  " + d.file.file;
+        row.value = HumanSize(d.file.size);
+        row.check = d.marked;
+        row.help = d.file.path + "   (unpacked in " + d.folder + "/)";
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+std::vector<App::Row> App::BuildBackupsRows() const {
+    std::vector<Row> rows;
+    for (std::size_t k = 0; k < backup_list.size(); ++k) {
+        Row row;
+        const std::string& name = backup_list[k];
+        row.label = name.size() >= 15 ? name.substr(0, 4) + "-" + name.substr(4, 2) + "-" + name.substr(6, 2) + "  " +
+                                            name.substr(9, 2) + ":" + name.substr(11, 2) + ":" + name.substr(13, 2) + " UTC" + name.substr(15)
+                                      : name;
+        row.value = "from " + backup_slots[k] + (backup_layered[k] ? " (LayeredFS)" : "");
+        row.help = "A puts it back in the slot it was made from. What is in that slot then is kept on the card too.";
+        rows.push_back(std::move(row));
+    }
+    if (backups_aside) {
+        const std::string slot = SlotInUse();
+        rows.push_back({"The saves from before", "in \"" + slot + "\"",
+                        "What was saved in \"" + slot + "\" before the last restore. A puts the newest back.", false});
+    }
+    return rows;
+}
+
+std::vector<App::Row> App::BuildPickGameRows() const {
+    std::vector<Row> rows;
+    for (const Extract::Title& t : pick_games) {
+        char id[20];
+        std::snprintf(id, sizeof id, "%016llx", static_cast<unsigned long long>(t.title));
+        rows.push_back({t.name.empty() ? id : t.name, HumanSize(t.size), std::string{"Title "} + id});
+    }
+    return rows;
+}
+
+std::vector<App::Row> App::BuildPickFolderRows() const {
+    std::vector<Row> rows;
+    rows.push_back({"New folder", "A", "Create a new folder in " + games_folder + "."});
+    for (std::size_t k = 0; k < left_folders.size(); ++k) {
+        const std::string& folder = left_folders[k];
+        const std::size_t cut = folder.rfind('/');
+        rows.push_back({cut == std::string::npos ? folder : folder.substr(cut + 1),
+                        left_fits[k] ? "Available" : "Occupied", folder});
+    }
+    return rows;
+}
+
+std::vector<App::Row> App::BuildPlaceRows() const {
+    std::vector<Row> rows;
+    if (selected < 0 || selected >= static_cast<int>(games.size())) {
+        return rows;
+    }
+    const Game& g = games[selected];
+    for (const ViewDef& v : views) {
+        if (v.source == "picks") {
+            const bool in = std::find(v.picks.begin(), v.picks.end(), g.path) != v.picks.end();
+            rows.push_back({"View: " + v.name, "", "", false, in});
+        }
+    }
+    if (!views.empty()) {
+        for (const ViewDef::Folder& fo : views[view].folders) {
+            const bool in = std::find(fo.members.begin(), fo.members.end(), g.path) != fo.members.end();
+            rows.push_back({"Folder: " + fo.name, "", "", false, in});
+        }
+    }
+    return rows;
+}
+
+std::vector<App::Row> App::BuildComboButtonsRows() const {
+    std::vector<Row> rows;
+    for (const ComboButton& b : kComboButtons) {
+        Row row{b.name, combo_draft & b.bit ? "In it" : "", "", false};
+        row.check = (combo_draft & b.bit) != 0;
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+std::vector<std::pair<std::string, int>> App::BuildHealthLines() const {
+    std::vector<std::pair<std::string, int>> out;
+    const Nup::HealthReport& r = health_report;
+    const int sum_tone = r.status == Nup::HealthStatus::Ok ? 1 : 2;
+    out.emplace_back(r.summary, sum_tone);
+    if (r.status == Nup::HealthStatus::Ok) {
+        out.emplace_back("All referenced tables and file data are present on the card.", 4);
+    }
+    std::string container_val = Nup::FormatBytes(r.total_size);
+    if (r.parts > 1) {
+        container_val += " in " + std::to_string(r.parts) + " parts";
+    }
+    out.emplace_back("Container: " + container_val, 0);
+    if (r.packages > 0) {
+        out.emplace_back("Contents: " + Count(r.packages, "package", "packages") + ", " +
+                             Count(static_cast<std::size_t>(r.dirs), "folder", "folders") + ", " +
+                             Count(static_cast<std::size_t>(r.files), "file", "files"), 0);
+    }
+    if (r.furthest_data > 0) {
+        out.emplace_back("Verified data: " + Nup::FormatBytes(r.furthest_data) + " of " + Nup::FormatBytes(r.total_size) +
+                             (r.missing_bytes > 0 ? " (" + Nup::FormatBytes(r.missing_bytes) + " missing)" : " (complete)"),
+                         r.missing_bytes > 0 ? 3 : 0);
+    }
+    for (const std::string& issue : r.issues) {
+        out.emplace_back("- " + issue, 2);
+    }
+    if (!r.advice.empty()) {
+        out.emplace_back("", 0);
+        out.emplace_back(r.advice, 4);
+    }
+    return out;
+}
+
+const char* App::ModernLayoutName(int mode) {
+    static const char* const kNames[] = {"Grid", "Compact", "Docket", "Cover Flow", "List Detail"};
+    return kNames[std::clamp(mode, 0, kModernLayoutCount - 1)];
+}
+
+void App::StepModernLayout(int dir) {
+    modern_layout = (modern_layout + (dir < 0 ? kModernLayoutCount - 1 : 1)) % kModernLayoutCount;
+    modern_dock_focus = -1;
+    settings_changed = true;
+    SaveSettings();
+    Notice(std::string{"Layout: "} + ModernLayoutName(modern_layout));
+}
+
+int App::ModernHeroCache(const Game& game, std::string& out_path) const {
+    out_path.clear();
+    if (game.form == Game::Form::Group) {
+        return 0;
+    }
+    const std::vector<std::string> dirs = BackgroundFolders();
+    const std::vector<std::string> names = {game.id, game.title};
+    const char* const exts[] = {".jpg", ".png", ".jpeg"};
+    for (const std::string& dir : dirs) {
+        for (const std::string& name : names) {
+            if (name.empty()) {
+                continue;
+            }
+            for (const char* ext : exts) {
+                const std::string cand = dir + "/" + name + ext;
+                if (Exists(cand)) {
+                    out_path = cand;
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
 }
 
 void App::DrawBackdrop(Canvas& c) {
@@ -8777,6 +9259,9 @@ bool App::ZoomStyle() const {
 Request App::ChooseGame(Game& game) {
     if (game.form == Game::Form::Movie) {
         return OpenPlayer(game);
+    }
+    if (modern_now) {
+        return StartGame(game);
     }
     const Plugins::Plugin* plugged = game.form == Game::Form::Plugin ? Plugins::Find(plugins, game.plugin) : nullptr;
     if ((!game.IsGame() && game.form != Game::Form::Installed && game.form != Game::Form::Plugin) || !game.error.empty() ||
@@ -10877,6 +11362,50 @@ void App::AddButtonHit(float x0, float y0, float x1, float y1, const std::string
 
 Request App::DoAction(const std::string& action) {
     focus_buttons = false;
+    if (action == "modern_zoom" || action == "modern_layout_next") {
+        StepModernLayout(1);
+        return {};
+    }
+    if (action == "modern_layout_prev") {
+        StepModernLayout(-1);
+        return {};
+    }
+    if (action == "modern_view_prev") {
+        StepView(-1);
+        return {};
+    }
+    if (action == "modern_view_next") {
+        StepView(1);
+        return {};
+    }
+    if (action == "modern_theme") {
+        light = !light;
+        ApplyLook();
+        settings_changed = true;
+        SaveSettings();
+        Notice(light ? "Theme: Light" : "Theme: Dark");
+        return {};
+    }
+    if (action == "modern_options") {
+        if (const Game* g = Selected()) {
+            if (g->form == Game::Form::Homebrew || g->path.rfind("dir:", 0) == 0) {
+                OpenNro();
+            } else {
+                OpenSheet(kCatStart);
+            }
+        }
+        return {};
+    }
+    if (action == "modern_info") {
+        if (const Game* g = Selected()) {
+            if (g->form == Game::Form::Homebrew || g->path.rfind("dir:", 0) == 0) {
+                OpenNro();
+            } else {
+                OpenSheet(kCatTrouble);
+            }
+        }
+        return {};
+    }
     // actions with what they act on after a colon: a game, a program, a style, a view, a folder
     if (const std::size_t colon = action.find(':'); colon != std::string::npos) {
         const std::string kind = action.substr(0, colon), what = action.substr(colon + 1);
@@ -10938,7 +11467,7 @@ Request App::DoAction(const std::string& action) {
         } else if (kind == "view") {
             for (std::size_t k = 0; k < views.size(); ++k) {
                 if (LowerCase(views[k].name) == LowerCase(what)) {
-                    StepView(static_cast<int>(k) - view);
+                    SetView(static_cast<int>(k));
                     return {};
                 }
             }
@@ -11027,6 +11556,10 @@ Request App::DoAction(const std::string& action) {
             UpdateShelf(step);
         }
     } else if (action == "shelf" || action == "style") {
+        if (modern_now) {
+            StepModernLayout(1);
+            return {};
+        }
         StepStyle(1);
         Notice(std::string{"Style: "} + CurStyle().name);
     } else if (action == "settings") {
@@ -11058,7 +11591,8 @@ Request App::UpdatePointer(const Input& in) {
         }
     }
     const std::string nav = styles.empty() ? std::string{"line"} : CurStyle().navigation;
-    const bool hover_selects = Arranged() || nav == "grid" || nav == "vertical";
+    const bool hover_selects = modern_now ? (modern_layout == 0 || modern_layout == 1 || modern_layout == 4)
+                                          : (Arranged() || nav == "grid" || nav == "vertical");
     const auto select = [&](const Hit& h) { SelectHit(h); };
     // (in a grid or a list, what it moves onto is selected; once still, what slides under it is left alone: a list that
     // scrolls to its selection would otherwise run on under a pointer at rest)
@@ -11067,7 +11601,7 @@ Request App::UpdatePointer(const Input& in) {
     }
     if (in.wheel) {
         Input step;
-        if (nav == "vertical" || nav == "grid") {
+        if (modern_now ? hover_selects : (nav == "vertical" || nav == "grid")) {
             step.up = in.wheel > 0, step.down = in.wheel < 0;
         } else {
             step.left = in.wheel > 0, step.right = in.wheel < 0;
@@ -11097,10 +11631,13 @@ Request App::UpdatePointer(const Input& in) {
     if (!under->action.empty()) {
         return DoAction(under->action);
     }
+    if (modern_now) {
+        modern_dock_focus = -1;
+    }
     if (hover_selects) {
         select(*under); // (a click is on what is under it now, whatever slid there since it last moved)
     }
-    if (Arranged()) {
+    if (!modern_now && Arranged()) {
         // a click: a game started, or (moving one) put down in the place clicked
         if (carry >= 0) {
             std::swap(slots[carry], slots[slot_sel]);

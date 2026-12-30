@@ -19,6 +19,7 @@
 #include <switch.h>
 
 #include "app.h"
+#include "modern_ffi.h"
 #include "gpu.h"
 #include "sound.h"
 #include "lfs/lfs_run.h"
@@ -793,7 +794,7 @@ struct Repeat {
 /// it, never had a pointer. Here a Joy-Con is on a table once its sensor has moved the pointer a little, until it has
 /// rested as long as the menu shows a pointer that rests (8 s, app.cpp), or the pointer leaves it for the other Joy-Con.
 struct Mouse {
-    static constexpr int kWake = 6;          // (pixels moved, in a quarter of a second, that wake it: not the sensor's twitch)
+    static constexpr int kWake = 28;         // (pixels moved, in a quarter of a second, that wake it: not hand jitter on L/R)
     static constexpr float kRest = 8.0f;     // (seconds still, no button held, after which it is a controller again)
     bool ready{};
     Result rc{};
@@ -826,7 +827,7 @@ struct Mouse {
 
     /// After padUpdate. On a table: the pointer in `in`, its clicks and wheel; the shoulder buttons of that Joy-Con are its
     /// clicks and its stick the wheel, so they are taken out of the pad's (`drop`: the buttons the pad is to lose).
-    void Update(PadState& pad, float dt, Flow::Input& in, u64& drop) {
+    void Update(PadState& pad, float dt, Flow::Input& in, u64& drop, u64 pad_pressed, u64 pad_held) {
         if (!ready) {
             return;
         }
@@ -836,6 +837,14 @@ struct Mouse {
             travel = 0;
             std::snprintf(note, sizeof note, "mouse: no Joy-Con 2");
             return;
+        }
+        constexpr u64 kDismissMouse = HidNpadButton_A | HidNpadButton_B | HidNpadButton_X | HidNpadButton_Y |
+                                      HidNpadButton_Plus | HidNpadButton_Minus | HidNpadButton_StickL | HidNpadButton_StickR |
+                                      HidNpadButton_AnyUp | HidNpadButton_AnyDown | HidNpadButton_AnyLeft | HidNpadButton_AnyRight;
+        if (pad_pressed & kDismissMouse) {
+            on_table = false;
+            travel = 0;
+            wheel_held = false;
         }
         if (p.x != last_x || p.y != last_y) {
             service_moves = service_moves || last_x >= 0;
@@ -852,6 +861,9 @@ struct Mouse {
             if (quiet > 0.25f) {
                 travel = 0;
             }
+        }
+        if (!on_table && (pad_held & (HidNpadButton_L | HidNpadButton_R)) != 0) {
+            travel = 0;
         }
         if (service_moves) {
             x = p.x, y = p.y;
@@ -905,8 +917,9 @@ struct Mouse {
     }
 };
 
-// The GPU draws the menu when it started (gpu.h); else the canvas is copied to a framebuffer, as it always was.
+// The modern Rust GPU renderer (Switch 2), classic GPU renderer, or software framebuffer.
 bool g_use_gpu;
+bool g_use_modern;
 
 void PresentSoftware(Framebuffer& fb, Canvas& canvas) {
     u32 pitch = 0;
@@ -929,7 +942,9 @@ void BeginFrame(Canvas& canvas) {
 }
 
 void Present(Framebuffer& fb, Canvas& canvas) {
-    if (g_use_gpu) {
+    if (g_use_modern) {
+        nx2_modern_render_rgba_fallback(reinterpret_cast<const u8*>(canvas.Data()), canvas.Width(), canvas.Height());
+    } else if (g_use_gpu) {
         Gpu::EndFrame(canvas);
     } else {
         PresentSoftware(fb, canvas);
@@ -972,6 +987,11 @@ static void ProgressDraw(bool force) {
     }
     g_progress_last = now;
     appletMainLoop(); // (the system's messages answered; the work goes on either way)
+    if (g_use_modern) {
+        g_progress_app->DrawProgressModern(g_progress_title, g_progress_line, g_progress_files,
+                                           static_cast<float>(now - g_progress_start) / 1000.0f);
+        return;
+    }
     BeginFrame(*g_progress_canvas);
     g_progress_app->DrawProgress(*g_progress_canvas, g_progress_title, g_progress_line, g_progress_files,
                                  static_cast<float>(now - g_progress_start) / 1000.0f);
@@ -986,9 +1006,12 @@ Framebuffer* g_fb;
 // (as nx2-layered's programs end once the system is asked to start the title: at once, not back to the homebrew loader, which
 // would start its menu again under a title that is about to be closed)
 void Platform::EndNow() {
+    nx2_mtp_stop();
     Sound::Stop();
     Transfer::Stop();
-    if (g_use_gpu) {
+    if (g_use_modern) {
+        nx2_modern_shutdown();
+    } else if (g_use_gpu) {
         Gpu::Stop();
     } else if (g_fb) {
         framebufferClose(g_fb);
@@ -1002,6 +1025,8 @@ namespace {
 // GPU stopped the menu (a hang, a crash) and the file is renamed to the second, after which "Automatic" draws in software)
 constexpr const char* kGpuStarting = "sdmc:/nx2-flow/.gpu-starting";
 constexpr const char* kGpuFailed = "sdmc:/nx2-flow/.gpu-failed";
+constexpr const char* kModernStarting = "sdmc:/nx2-flow/.modern-starting";
+constexpr const char* kModernFailed = "sdmc:/nx2-flow/.modern-failed";
 
 bool FileThere(const char* path) {
     if (FILE* f = std::fopen(path, "rb")) {
@@ -1029,30 +1054,52 @@ int main(int argc, char** argv) {
     app->SetSelf(self);
     app->PreStart(); // (the settings: the renderer is one of them. Start, which may put back a start's work, once it can be shown)
 
-    // The GPU, unless the settings say software, or "Automatic" and it failed before. Anything wrong: software, as before.
-    const std::string choice = app->RendererSetting(); // "auto", "gpu" or "software"
+    // Choose renderer: modern Rust GLES2 UI (default on Switch 2), classic GPU, or software.
+    const std::string choice = app->RendererSetting(); // "modern", "auto", "gpu" or "software"
     std::string not_gpu;
+    if (FileThere(kModernStarting)) {
+        std::remove(kModernFailed);
+        std::rename(kModernStarting, kModernFailed);
+    }
     if (FileThere(kGpuStarting)) {
         std::remove(kGpuFailed);
         std::rename(kGpuStarting, kGpuFailed);
     }
-    if (choice == "software") {
-        not_gpu.clear();
-    } else if (choice != "gpu" && FileThere(kGpuFailed)) {
-        not_gpu = "GPU failed on previous launch; select GPU to retry";
-    } else {
-        if (FILE* f = std::fopen(kGpuStarting, "wb")) {
+#ifdef __SWITCH2__
+    if ((choice == "modern" || choice == "auto") && !FileThere(kModernFailed)) {
+        if (FILE* f = std::fopen(kModernStarting, "wb")) {
             std::fclose(f);
         }
-        std::string why;
-        g_use_gpu = Gpu::Start(why);
-        if (!g_use_gpu) {
-            std::remove(kGpuStarting);
-            not_gpu = why;
+        g_use_modern = (nx2_modern_init() == 0);
+        if (!g_use_modern) {
+            std::remove(kModernStarting);
+            not_gpu = "Modern Rust renderer failed to initialize";
+        } else {
+            g_use_gpu = true;
         }
     }
-    Framebuffer fb;
-    if (g_use_gpu) {
+#endif
+    if (!g_use_modern) {
+        if (choice == "software") {
+            not_gpu.clear();
+        } else if (choice != "gpu" && FileThere(kGpuFailed)) {
+            not_gpu = "GPU failed on previous launch; select GPU to retry";
+        } else {
+            if (FILE* f = std::fopen(kGpuStarting, "wb")) {
+                std::fclose(f);
+            }
+            std::string why;
+            g_use_gpu = Gpu::Start(why);
+            if (!g_use_gpu) {
+                std::remove(kGpuStarting);
+                not_gpu = why;
+            }
+        }
+    }
+    Framebuffer fb{};
+    if (g_use_modern) {
+        g_fb = nullptr;
+    } else if (g_use_gpu) {
         canvas->layer = true;
         g_gpu_canvas = canvas.get();
     } else {
@@ -1060,7 +1107,7 @@ int main(int argc, char** argv) {
         framebufferMakeLinear(&fb);
         g_fb = &fb;
     }
-    app->SetRenderer(g_use_gpu, not_gpu);
+    app->SetRenderer(g_use_gpu, not_gpu, g_use_modern);
     Platform::g_progress_app = app.get();
     Platform::g_progress_canvas = canvas.get();
     Platform::g_progress_fb = &fb;
@@ -1078,6 +1125,8 @@ int main(int argc, char** argv) {
     mouse.Start();
 
     Repeat up, down, left, right;
+    bool l_latched = false, r_latched = false;
+    float l_cool = 0.0f, r_cool = 0.0f;
     u64 last = armGetSystemTick();
     while (appletMainLoop()) {
         const u64 now = armGetSystemTick();
@@ -1089,6 +1138,9 @@ int main(int argc, char** argv) {
         }
         app->SetFrameRate(fps);
 
+        if (l_cool > 0.0f) l_cool = std::max(0.0f, l_cool - dt);
+        if (r_cool > 0.0f) r_cool = std::max(0.0f, r_cool - dt);
+
         padUpdate(&pad);
         const u64 pressed = padGetButtonsDown(&pad), held = padGetButtons(&pad);
         Flow::Input in;
@@ -1096,8 +1148,22 @@ int main(int argc, char** argv) {
         in.b = pressed & HidNpadButton_B;
         in.x = pressed & HidNpadButton_X;
         in.y = pressed & HidNpadButton_Y;
-        in.l = pressed & HidNpadButton_L;
-        in.r = pressed & HidNpadButton_R;
+        const bool l_down = (held & HidNpadButton_L) != 0;
+        const bool r_down = (held & HidNpadButton_R) != 0;
+        if (l_down && !l_latched && l_cool <= 0.0f) {
+            in.l = true;
+            l_latched = true;
+            l_cool = 0.14f;
+        } else if (!l_down) {
+            l_latched = false;
+        }
+        if (r_down && !r_latched && r_cool <= 0.0f) {
+            in.r = true;
+            r_latched = true;
+            r_cool = 0.14f;
+        } else if (!r_down) {
+            r_latched = false;
+        }
         in.zl = pressed & HidNpadButton_ZL;
         in.zr = pressed & HidNpadButton_ZR;
         in.plus = pressed & HidNpadButton_Plus;
@@ -1113,7 +1179,7 @@ int main(int argc, char** argv) {
         }
         // (on a table, the Joy-Con's L/ZL or R/ZR are its clicks and its stick the wheel: not the pad's)
         u64 drop = 0;
-        mouse.Update(pad, dt, in, drop);
+        mouse.Update(pad, dt, in, drop, pressed, held);
         app->SetPointerNote(mouse.note);
         constexpr u64 kStickR = HidNpadButton_StickRUp | HidNpadButton_StickRDown | HidNpadButton_StickRLeft | HidNpadButton_StickRRight;
         if (!(drop & kStickR)) {
@@ -1174,11 +1240,18 @@ int main(int argc, char** argv) {
             }
             break;
         }
-        BeginFrame(*canvas);
-        app->Draw(*canvas);
-        Present(fb, *canvas);
-        if (g_use_gpu && ++gpu_frames == 60) {
-            std::remove(kGpuStarting); // (a second of frames: the GPU works here)
+        if (g_use_modern) {
+            app->DrawModern(*canvas);
+            if (++gpu_frames == 60) {
+                std::remove(kModernStarting); // (a second of frames: modern Rust GPU works here)
+            }
+        } else {
+            BeginFrame(*canvas);
+            app->Draw(*canvas);
+            Present(fb, *canvas);
+            if (g_use_gpu && ++gpu_frames == 60) {
+                std::remove(kGpuStarting); // (a second of frames: the GPU works here)
+            }
         }
         // While a file is moving the screen is redrawn a few times a second: this thread comes
         // before the ones that move it, so what it doesn't take is theirs.
@@ -1187,6 +1260,7 @@ int main(int argc, char** argv) {
         }
     }
     app->Finish();
+    nx2_mtp_stop();
     Sound::Stop();
     Transfer::Stop();
     // The drive, the PC's connection and the sockets let go: the homebrew loader runs the next program in this same process, so
@@ -1196,7 +1270,10 @@ int main(int argc, char** argv) {
     Covers::Stop(); // (its thread waited for: one still running when this program ends would run into its code taken away)
     Platform::StopNetwork();
     mouse.Stop();
-    if (g_use_gpu) {
+    if (g_use_modern) {
+        std::remove(kModernStarting);
+        nx2_modern_shutdown();
+    } else if (g_use_gpu) {
         std::remove(kGpuStarting); // (left before a second of frames: not the GPU's doing)
         Gpu::Stop();
     } else {
