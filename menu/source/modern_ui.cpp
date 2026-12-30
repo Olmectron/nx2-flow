@@ -300,6 +300,37 @@ std::uint64_t EnsureHeroTexture(const std::string& hero_path, int& upload_budget
     return uploaded;
 }
 
+std::uint64_t EnsureWallpaperTexture(const std::string& wp_path, int& upload_budget) {
+    static std::string s_wp_path;
+    static std::uint64_t s_wp_key = 0;
+    if (wp_path.empty()) {
+        return 0;
+    }
+    const std::string tag = "wp:" + wp_path;
+    const std::uint64_t key = FnvKey(tag);
+    if (wp_path == s_wp_path && s_wp_key == key && nx2_modern_has_texture(key)) {
+        return key;
+    }
+    if (nx2_modern_has_texture(key)) {
+        s_wp_path = wp_path;
+        s_wp_key = key;
+        return key;
+    }
+    if (upload_budget <= 0) {
+        return 0;
+    }
+    SwitchFrontend::Ui::Image img;
+    if (!Images::LoadFile(OnCard(wp_path), img, 1920) || img.Empty()) {
+        return 0;
+    }
+    const std::uint64_t uploaded = EnsureImageTexture(tag, img.px, img.w, img.h, false, false, upload_budget);
+    if (uploaded) {
+        s_wp_path = wp_path;
+        s_wp_key = uploaded;
+    }
+    return uploaded;
+}
+
 std::uint32_t ExtractIconAccentRgb(const std::vector<SwitchFrontend::Ui::u32>& px, int size) {
     if (px.empty() || size <= 4) {
         return 0;
@@ -429,7 +460,19 @@ std::uint32_t SmoothAccentRgb(std::uint32_t target_rgb, bool light, float now_se
 
 void App::DrawProgressModern(const std::string& title, const std::string& line, int files, float seconds) {
     Nx2Theme theme{};
-    theme.light = light ? 1 : 0;
+    bool eff_light = light;
+    if (!modern_themes.empty()) {
+        const ModernTheme& mt = CurModernTheme();
+        int wp_budget = 1;
+        const std::uint64_t wp_key = EnsureWallpaperTexture(mt.wallpaper_path, wp_budget);
+        FillModernThemeSkin(mt, light, wp_key, eff_light, theme.skin);
+    } else {
+        theme.skin.dynamic_accent = 1;
+        theme.skin.backdrop_blur = -1.0f;
+        theme.skin.backdrop_dim = -1.0f;
+        theme.skin.backdrop_opacity = -1.0f;
+    }
+    theme.light = eff_light ? 1 : 0;
     theme.show_labels = show_labels ? 1 : 0;
     theme.time_sec = seconds;
 
@@ -463,7 +506,22 @@ void App::DrawModern(SwitchFrontend::Ui::Canvas& fallback_canvas) {
     }
 
     Nx2Theme theme{};
-    theme.light = light ? 1 : 0;
+    bool eff_light = light;
+    int wp_budget = 1;
+    if (!modern_themes.empty()) {
+        const bool live_preview = mode == Mode::Styles && modern_now && modern_studio_tab == 1 &&
+                                  styles_cursor >= 0 && styles_cursor < static_cast<int>(modern_themes.size()) &&
+                                  modern_themes[styles_cursor].problem.empty();
+        const ModernTheme& mt = live_preview ? modern_themes[styles_cursor] : CurModernTheme();
+        const std::uint64_t wp_key = EnsureWallpaperTexture(mt.wallpaper_path, wp_budget);
+        FillModernThemeSkin(mt, light, wp_key, eff_light, theme.skin);
+    } else {
+        theme.skin.dynamic_accent = 1;
+        theme.skin.backdrop_blur = -1.0f;
+        theme.skin.backdrop_dim = -1.0f;
+        theme.skin.backdrop_opacity = -1.0f;
+    }
+    theme.light = eff_light ? 1 : 0;
     theme.show_fps = show_fps ? 1 : 0;
     theme.show_labels = Labels() ? 1 : 0;
     theme.fps = frame_rate;
@@ -563,18 +621,16 @@ void App::DrawModern(SwitchFrontend::Ui::Canvas& fallback_canvas) {
         auto in_window = [&](int i) -> bool {
             if (count <= 0) return false;
             if (is_strip) {
-                return std::abs(i - sel) <= 9;
+                const int center_i = std::clamp(static_cast<int>(std::lround(position)), 0, count - 1);
+                return std::abs(i - center_i) <= 9;
             }
             if (is_list) {
-                const int vis = 10;
-                const int first = count <= vis ? 0 : std::clamp(sel - vis / 2, 0, count - vis);
-                return i >= first && i < std::min(count, first + vis + 2);
+                const int first = std::clamp(static_cast<int>(std::floor(modern_scroll)) - 1, 0, std::max(0, count - 1));
+                return i >= first && i < std::min(count, first + 14);
             }
-            const int total_rows = (count + cols - 1) / cols;
-            const int sel_row = sel / cols;
-            const int first_row = total_rows <= vis_rows ? 0 : std::clamp(sel_row - vis_rows / 2, 0, total_rows - vis_rows);
+            const int first_row = std::max(0, static_cast<int>(std::floor(modern_scroll)) - 1);
             const int lo = first_row * cols;
-            const int hi = std::min(count - 1, (first_row + vis_rows + 1) * cols - 1);
+            const int hi = std::min(count - 1, (first_row + vis_rows + 2) * cols - 1);
             return i >= lo && i <= hi;
         };
 
@@ -684,6 +740,7 @@ void App::DrawModern(SwitchFrontend::Ui::Canvas& fallback_canvas) {
         sf.sel_content = sel_content.empty() ? nullptr : sel_content.c_str();
         sf.sel_save_info = sel_save_info.empty() ? nullptr : sel_save_info.c_str();
         sf.sel_modified = sel_modified.empty() ? nullptr : sel_modified.c_str();
+        sf.scroll_pos = modern_scroll;
 
         hit_count = nx2_modern_render_shelf(&theme, &sf, &ask_in, out_hits, kMaxHitsOut);
         apply_hits(hit_count, false);
@@ -1057,6 +1114,128 @@ void App::DrawModern(SwitchFrontend::Ui::Canvas& fallback_canvas) {
         return;
     }
 
+    case Mode::Styles: {
+        if (modern_now) {
+            std::vector<Nx2AppearanceItem> aitems;
+            std::vector<std::string> str_subs, str_badges, str_s1, str_s2, str_s3, str_s4;
+            int cursor = 0;
+            int preview_layout = modern_layout;
+            std::vector<Nx2Hint> hints;
+
+            if (modern_studio_tab == 0) {
+                static const char* const kLayoutSubs[5] = {
+                    "Full-canvas icon wall",
+                    "Icon grid + info sidebar",
+                    "Dock + technical inspector",
+                    "Clamped vertical cover flow",
+                    "10-row list + preview panel",
+                };
+                static const char* const kLayoutDescs[5] = {
+                    "Pure 6x3 icon grid maximizing cover art with hover badges and clean bottom hints.",
+                    "Left 70% dense 6x4 icon grid paired with a right 30% vertical selected-game sidebar.",
+                    "Full-width 8-slot sliding icon dock over a dual-card hero showcase and Title ID inspector.",
+                    "Cohesive vertical box art stage with borderless centered title and metadata pills.",
+                    "Fast scannable 10-row list with border-only focus ring and dynamic right details card.",
+                };
+                static const char* const kSpec1[5] = {"6 x 3 Grid", "6 x 4 Grid", "8-Slot Dock", "Cover Stage", "10-Row List"};
+                static const char* const kSpec2[5] = {"Icons", "Icons + Hero", "Hero + Facts", "Vertical Art", "Mini Icons"};
+                static const char* const kSpec3[5] = {"No Sidebar", "30% Sidebar", "9-Row Table", "Borderless", "Details Card"};
+                static const char* const kSpec4[5] = {"Fast Browse", "Balanced", "Power User", "Showcase", "Compact Info"};
+
+                aitems.reserve(kModernLayoutCount);
+                for (int i = 0; i < kModernLayoutCount; ++i) {
+                    aitems.push_back({
+                        ModernLayoutName(i),
+                        kLayoutSubs[i],
+                        kLayoutDescs[i],
+                        "",
+                        i == modern_layout ? "ACTIVE" : "",
+                        i == modern_layout ? 1 : 0,
+                        i,
+                        0, 0, 0, 0,
+                        kSpec1[i], kSpec2[i], kSpec3[i], kSpec4[i],
+                    });
+                }
+                cursor = std::clamp(styles_cursor, 0, kModernLayoutCount - 1);
+                preview_layout = cursor;
+                hints = {{"A", "Apply", 1}, {"L / R", "Tab", 0}, {"ZL / ZR", eff_light ? "Dark" : "Light", 0}, {"B", "Back", 0}};
+            } else {
+                const std::size_t n = modern_themes.size();
+                aitems.reserve(n);
+                str_subs.resize(n);
+                str_badges.resize(n);
+                str_s1.resize(n);
+                str_s2.resize(n);
+                str_s3.resize(n);
+                str_s4.resize(n);
+                for (std::size_t k = 0; k < n; ++k) {
+                    const ModernTheme& mt = modern_themes[k];
+                    const bool is_lt = (mt.mode == "light") ? true : (mt.mode == "dark") ? false : light;
+                    const ModernThemePalette& p = is_lt ? mt.light : mt.dark;
+                    const std::uint32_t def_bg = is_lt ? 0xFFECEFF4u : 0xFF111317u;
+                    const std::uint32_t def_card = is_lt ? 0xFFFFFFFFu : 0xFF1B1E24u;
+                    const std::uint32_t def_acc = is_lt ? 0xFF0EB881u : 0xFF2CE5A7u;
+                    const std::uint32_t def_txt = is_lt ? 0xFF161A22u : 0xFFFFFFFFu;
+                    const char* src_lbl = mt.source == ModernTheme::Source::Builtin
+                                              ? "Built-in"
+                                              : mt.source == ModernTheme::Source::LegacyStyle ? "Legacy Style" : "Custom";
+                    str_subs[k] = mt.author.empty() ? std::string{src_lbl} : (std::string{src_lbl} + "  ·  " + mt.author);
+                    str_badges[k] = !mt.problem.empty() ? "ERROR" : (static_cast<int>(k) == modern_theme ? "ACTIVE" : "");
+                    str_s1[k] = mt.mode == "light" ? "Light Only" : mt.mode == "dark" ? "Dark Only" : "Auto Dark/Light";
+                    str_s2[k] = mt.dynamic_accent ? "Dynamic Accent" : "Locked Accent";
+                    if (mt.card_radius > 0.0f) {
+                        str_s3[k] = std::to_string(static_cast<int>(mt.card_radius + 0.5f)) + "px Corners";
+                    } else {
+                        str_s3[k] = "22px Corners";
+                    }
+                    if (!mt.wallpaper_path.empty()) {
+                        str_s4[k] = "Wallpaper";
+                    } else if (mt.backdrop_opacity >= 0.0f && mt.backdrop_opacity <= 0.01f) {
+                        str_s4[k] = "Flat Backdrop";
+                    } else {
+                        str_s4[k] = "Blurred Hero";
+                    }
+                    aitems.push_back({
+                        mt.name.c_str(),
+                        str_subs[k].c_str(),
+                        mt.description.c_str(),
+                        mt.problem.c_str(),
+                        str_badges[k].c_str(),
+                        static_cast<int>(k) == modern_theme ? 1 : 0,
+                        mt.default_layout,
+                        p.bg ? p.bg : def_bg,
+                        p.card ? p.card : def_card,
+                        p.accent ? p.accent : def_acc,
+                        p.text ? p.text : def_txt,
+                        str_s1[k].c_str(),
+                        str_s2[k].c_str(),
+                        str_s3[k].c_str(),
+                        str_s4[k].c_str(),
+                    });
+                }
+                cursor = n > 0 ? std::clamp(styles_cursor, 0, static_cast<int>(n) - 1) : 0;
+                hints = {{"A", "Apply", 1}, {"L / R", "Tab", 0}, {"ZL / ZR", eff_light ? "Dark" : "Light", 0},
+                         {"X", "Export", 0}, {"Y", "Reload", 0}, {"B", "Back", 0}};
+            }
+
+            Nx2AppearanceFrame af{};
+            af.active_tab = modern_studio_tab;
+            af.active_layout = modern_layout;
+            af.preview_layout = preview_layout;
+            af.is_light = eff_light ? 1 : 0;
+            af.items = aitems.empty() ? nullptr : aitems.data();
+            af.item_count = static_cast<int>(aitems.size());
+            af.cursor = cursor;
+            af.hints = hints.data();
+            af.hint_count = static_cast<int>(hints.size());
+
+            hit_count = nx2_modern_render_appearance(&theme, &af, &ask_in, out_hits, kMaxHitsOut);
+            apply_hits(hit_count, true);
+            return;
+        }
+        [[fallthrough]];
+    }
+
     default: {
         // Unified modern list screen for every remaining management view.
         std::string title, subtitle, right_meta, empty_text;
@@ -1102,20 +1281,45 @@ void App::DrawModern(SwitchFrontend::Ui::Canvas& fallback_canvas) {
             cursor = view_edit_cursor;
             hints = {{"A", "Choose", 1}, {"< >", "Change", 0}, {"X", "Remove", 0}, {"B", "Back", 0}};
         } else if (mode == Mode::Styles) {
-            title = "Styles";
-            right_meta = "/nx2-flow/styles/";
-            for (std::size_t k = 0; k < styles.size(); ++k) {
-                const Style& st = styles[k];
-                Row r;
-                r.label = st.name + (st.builtin ? "" : "  (custom)");
-                r.check = static_cast<int>(k) == style;
-                r.arrows = st.problem.empty();
-                r.value = !st.problem.empty() ? "Error" : styles_off.count(st.id) ? "Hidden in L / R" : "In L / R";
-                r.help = st.problem.empty() ? st.description : ("Cannot use style: " + st.problem);
-                rows.push_back(std::move(r));
+            if (modern_now) {
+                title = "Modern Themes";
+                right_meta = "/nx2-flow/themes/";
+                for (std::size_t k = 0; k < modern_themes.size(); ++k) {
+                    const ModernTheme& mt = modern_themes[k];
+                    Row r;
+                    r.label = mt.name;
+                    r.check = static_cast<int>(k) == modern_theme;
+                    r.arrows = false;
+                    if (!mt.problem.empty()) {
+                        r.value = "Error";
+                        r.help = "Cannot use theme: " + mt.problem;
+                    } else {
+                        const char* src_lbl = mt.source == ModernTheme::Source::Builtin
+                                                  ? "Built-in"
+                                                  : mt.source == ModernTheme::Source::LegacyStyle ? "Legacy Style" : "Custom";
+                        r.value = mt.author.empty() ? std::string{src_lbl} : (std::string{src_lbl} + " · " + mt.author);
+                        r.help = mt.description.empty() ? std::string{"Custom modern theme pack."} : mt.description;
+                    }
+                    rows.push_back(std::move(r));
+                }
+                cursor = styles_cursor;
+                hints = {{"A", "Apply", 1}, {"X", "Export", 0}, {"Y", "Reload", 0}, {"B", "Back", 0}};
+            } else {
+                title = "Styles";
+                right_meta = "/nx2-flow/styles/";
+                for (std::size_t k = 0; k < styles.size(); ++k) {
+                    const Style& st = styles[k];
+                    Row r;
+                    r.label = st.name + (st.builtin ? "" : "  (custom)");
+                    r.check = static_cast<int>(k) == style;
+                    r.arrows = st.problem.empty();
+                    r.value = !st.problem.empty() ? "Error" : styles_off.count(st.id) ? "Hidden in L / R" : "In L / R";
+                    r.help = st.problem.empty() ? st.description : ("Cannot use style: " + st.problem);
+                    rows.push_back(std::move(r));
+                }
+                cursor = styles_cursor;
+                hints = {{"A", "Apply", 1}, {"< >", "In L / R", 0}, {"X", "Export", 0}, {"Y", "Reload", 0}, {"B", "Back", 0}};
             }
-            cursor = styles_cursor;
-            hints = {{"A", "Apply", 1}, {"< >", "In L / R", 0}, {"X", "Export", 0}, {"Y", "Reload", 0}, {"B", "Back", 0}};
         } else if (mode == Mode::Sources) {
             title = sources_welcome ? "Where are your games?" : "USB drive and PC";
             if (sources_welcome) {

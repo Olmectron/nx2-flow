@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -720,6 +721,7 @@ void App::Start() {
     }
     LoadSettings();
     LoadAllStyles();
+    LoadAllModernThemes();
     if (!Sound::Start(sound_why)) {
         sound_why = "No sound: " + sound_why + ".";
     }
@@ -856,6 +858,10 @@ void App::LoadSettings() {
     } else {
         modern_layout = Value(cfg, "modern_grid") == "compact" ? 1 : 0;
     }
+    modern_theme_id = Value(cfg, "modern_theme");
+    if (modern_theme_id.empty()) {
+        modern_theme_id = "default";
+    }
     transfer_kbps = Number(Value(cfg, "transfer_kbps"), 0);
     transfer_block_kb = Number(Value(cfg, "transfer_block_kb"), 1024);
     transfer_queue = Number(Value(cfg, "transfer_queue"), 8);
@@ -919,6 +925,7 @@ void App::SaveSettings() {
     cfg["theme"] = light ? "light" : "dark";
     static const char* const kModernLayoutKeys[] = {"grid", "compact", "docket", "carousel", "list"};
     cfg["modern_layout"] = kModernLayoutKeys[std::clamp(modern_layout, 0, kModernLayoutCount - 1)];
+    cfg["modern_theme"] = modern_theme_id.empty() ? std::string{"default"} : modern_theme_id;
     cfg.erase("modern_grid");
     // The receiver's four numbers are always written, so that whoever opens the file finds them.
     cfg["transfer_kbps"] = std::to_string(transfer_kbps);
@@ -1263,6 +1270,7 @@ void App::Rescan() {
                   library.end());
 #endif
     Covers::Reset();
+    LoadAllModernThemes();
     made.clear();
     made_under.clear();
     if (views.empty()) {
@@ -2130,9 +2138,14 @@ void App::LoadViews() {
                 at = tab + 1;
             }
             if (field[0] == "view" && field.size() >= 3) {
+                auto trim_ws = [](std::string s) {
+                    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
+                    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+                    return s;
+                };
                 ViewDef v;
-                v.name = field[1];
-                v.source = field[2];
+                v.name = trim_ws(field[1]);
+                v.source = trim_ws(field[2]);
                 v.style = field.size() >= 4 ? field[3] : std::string{};
                 v.hidden = field.size() >= 5 && field[4] == "hidden";
                 views.push_back(std::move(v));
@@ -2155,6 +2168,16 @@ void App::LoadViews() {
     // (a card from a Switch 2: its view of Switch 2 games, which this menu doesn't list, left out)
     views.erase(std::remove_if(views.begin(), views.end(), [](const ViewDef& v) { return v.source == "switch2"; }), views.end());
 #endif
+    bool healed_views = false;
+    for (ViewDef& v : views) {
+        if (LowerCase(v.name) == "everything" && v.source == "picks" && v.picks.empty() && v.from.empty()) {
+            v.source = "all";
+            healed_views = true;
+        }
+    }
+    if (healed_views) {
+        SaveViews();
+    }
     if (views.empty()) {
 #ifdef NX2FLOW_SWITCH1
         views = {{"All games", "games", {}, {}, {}, false, {}}, {"Homebrew", "homebrew", {}, {}, {}, false, {}},
@@ -2325,6 +2348,7 @@ void App::BuildView(const std::string& keep) {
         }
     }
     position = static_cast<float>(selected);
+    ResetModernScroll(true);
     lap = 0;
     flipped = false;
     flip = 0.0f;
@@ -2455,6 +2479,9 @@ Request App::UpdateInner(const Input& in, float dt) {
         }
         return {};
     }
+    const bool pad_used = in.a || in.b || in.x || in.y || in.l || in.r || in.zl || in.zr ||
+                          in.plus || in.minus || in.lstick || in.rstick ||
+                          in.left || in.right || in.up || in.down;
     // the pointer: shown while it is used, hidden after a while still or when the pad is used
     pointer_moved = in.pointer && (in.px != pointer_x || in.py != pointer_y || !pointer_on);
     if (in.pointer && (in.px != pointer_x || in.py != pointer_y || in.click || in.right_click || in.wheel)) {
@@ -2463,9 +2490,6 @@ Request App::UpdateInner(const Input& in, float dt) {
         pointer_x = in.px, pointer_y = in.py;
     } else if (pointer_on) {
         pointer_idle += dt;
-        const bool pad_used = in.a || in.b || in.x || in.y || in.l || in.r || in.zl || in.zr ||
-                              in.plus || in.minus || in.lstick || in.rstick ||
-                              in.left || in.right || in.up || in.down;
         if (!in.pointer || pointer_idle > 8.0f || pad_used) {
             pointer_on = false;
         }
@@ -2482,6 +2506,9 @@ Request App::UpdateInner(const Input& in, float dt) {
     if (mode == Mode::Player) {
         UpdatePlayer(in); // (a movie playing: its own keys, its own taps)
         return {};
+    }
+    if (modern_now && mode == Mode::Shelf && ask == Ask::None) {
+        UpdateModernScrollPhysics(dt, pad_used);
     }
     if (in.touch || touch_was) {
         const bool released = !in.touch && touch_was;
@@ -2519,6 +2546,42 @@ Request App::UpdateInner(const Input& in, float dt) {
         if (in.right_click) {
             zoom_out = true;
             return {};
+        }
+    }
+    if (mode == Mode::Styles && modern_now && pointer_on && in.click && ask == Ask::None) {
+        for (const Hit& h : hits) {
+            if (!h.action.empty() && pointer_x >= h.x0 && pointer_x <= h.x1 && pointer_y >= h.y0 && pointer_y <= h.y1) {
+                return DoAction(h.action);
+            }
+        }
+    }
+    if ((mode == Mode::Settings || mode == Mode::Sheet) && modern_now && pointer_on && in.click && ask == Ask::None) {
+        for (auto it = hits.rbegin(); it != hits.rend(); ++it) {
+            if (!it->action.empty() && pointer_x >= it->x0 && pointer_x <= it->x1 && pointer_y >= it->y0 && pointer_y <= it->y1) {
+                if (it->action == "cat_prev") {
+                    if (mode == Mode::Settings) StepSettingsCat(-1); else StepSheetCat(-1);
+                    return {};
+                }
+                if (it->action == "cat_next") {
+                    if (mode == Mode::Settings) StepSettingsCat(1); else StepSheetCat(1);
+                    return {};
+                }
+                if (it->action.rfind("cat:", 0) == 0) {
+                    const int idx = std::atoi(it->action.c_str() + 4);
+                    const std::vector<int> cats = (mode == Mode::Settings) ? SettingsCats() : SheetCats();
+                    if (idx >= 0 && idx < static_cast<int>(cats.size())) {
+                        if (mode == Mode::Settings) {
+                            settings_cat = cats[idx];
+                            settings_cursor = 0;
+                        } else {
+                            sheet_cat = cats[idx];
+                            sheet_cursor = 0;
+                        }
+                        Sound::Effect("move");
+                    }
+                    return {};
+                }
+            }
         }
     }
     if (mode != Mode::Shelf && pointer_on && in.click && row_lists_active == 1 && !row_hits.empty()) {
@@ -2562,7 +2625,9 @@ Request App::UpdateInner(const Input& in, float dt) {
         position = static_cast<float>(selected);
     }
     const float target = static_cast<float>(selected + lap * static_cast<int>(games.size()));
-    position += (target - position) * ease;
+    if (!(modern_now && mode == Mode::Shelf)) {
+        position += (target - position) * ease;
+    }
     if (Arranged() && !slots.empty()) {
         const int pp = CurStyle().arrange_columns * CurStyle().arrange_rows;
         page_pos += (static_cast<float>(slot_sel / pp) - page_pos) * std::min(1.0f, dt * 8.0f);
@@ -2787,8 +2852,12 @@ Request App::UpdateShelf(const Input& in) {
         if (in.plus) {
             return DoAction("transfer");
         }
-        if (in.lstick || in.rstick) {
-            StepModernLayout(in.rstick ? 1 : -1);
+        if (in.rstick) {
+            StepModernLayout(1);
+            return {};
+        }
+        if (in.lstick) {
+            OpenAppearance(1, Mode::Shelf);
             return {};
         }
         if (in.b && !open_group.empty()) {
@@ -3138,7 +3207,369 @@ bool App::AnswerAt(int x, int y, Input& as) {
     return false;
 }
 
+float App::ModernMaxScroll() const {
+    const int count = static_cast<int>(games.size());
+    if (count <= 0) {
+        return 0.0f;
+    }
+    if (modern_layout == 4) {
+        return static_cast<float>(std::max(0, count - 10));
+    }
+    if (modern_layout == 0 || modern_layout == 1) {
+        const int cols = ModernCols();
+        const int vis = ModernRows();
+        const int total_rows = (count + cols - 1) / cols;
+        return static_cast<float>(std::max(0, total_rows - vis));
+    }
+    return static_cast<float>(std::max(0, count - 1));
+}
+
+float App::ModernTargetScroll() const {
+    const int count = static_cast<int>(games.size());
+    if (count <= 0) {
+        return 0.0f;
+    }
+    const int sel = std::clamp(selected, 0, count - 1);
+    if (modern_layout == 4) {
+        return static_cast<float>(std::clamp(sel - 5, 0, std::max(0, count - 10)));
+    }
+    if (modern_layout == 0 || modern_layout == 1) {
+        const int cols = ModernCols();
+        const int vis = ModernRows();
+        const int total_rows = (count + cols - 1) / cols;
+        const int sel_row = sel / cols;
+        return static_cast<float>(std::clamp(sel_row - vis / 2, 0, std::max(0, total_rows - vis)));
+    }
+    return static_cast<float>(sel);
+}
+
+void App::ResetModernScroll(bool snap) {
+    touch_coast_active = false;
+    touch_vel = 0.0f;
+    modern_scroll_free = false;
+    if (snap) {
+        position = static_cast<float>(selected);
+        modern_scroll = ModernTargetScroll();
+    }
+}
+
+void App::UpdateModernScrollPhysics(float dt, bool pad_used) {
+    if (pad_used) {
+        touch_coast_active = false;
+        touch_vel = 0.0f;
+        modern_scroll_free = false;
+    }
+    const int count = static_cast<int>(games.size());
+    if (count == 0) {
+        modern_scroll = 0.0f;
+        touch_coast_active = false;
+        return;
+    }
+    if (modern_layout == 2 || modern_layout == 3) {
+        const float max_p = static_cast<float>(count - 1);
+        if (touch_was && touch_dragging && touch_axis == 1) {
+            return;
+        }
+        if (touch_coast_active && !touch_coast_vertical) {
+            position += touch_vel * dt;
+            const bool oob = position < 0.0f || position > max_p;
+            if (oob) {
+                position = std::clamp(position, -0.38f, max_p + 0.38f);
+                touch_vel *= std::exp(-22.0f * dt);
+            } else {
+                touch_vel *= std::exp(-4.0f * dt);
+            }
+            selected = std::clamp(static_cast<int>(std::lround(position)), 0, count - 1);
+            flipped = false;
+            if ((oob && std::fabs(touch_vel) < 1.2f) || (!oob && std::fabs(touch_vel) < 0.32f)) {
+                touch_coast_active = false;
+                touch_vel = 0.0f;
+                selected = std::clamp(static_cast<int>(std::lround(position)), 0, count - 1);
+            }
+        } else {
+            const float target = static_cast<float>(std::clamp(selected, 0, count - 1));
+            position += (target - position) * std::min(1.0f, dt * 13.0f);
+            if (std::fabs(target - position) < 0.002f) {
+                position = target;
+            }
+        }
+    } else {
+        const float max_s = ModernMaxScroll();
+        if (touch_was && touch_dragging && touch_axis == 2) {
+            return;
+        }
+        if (touch_coast_active && touch_coast_vertical) {
+            modern_scroll += touch_vel * dt;
+            const bool oob = modern_scroll < 0.0f || modern_scroll > max_s;
+            if (oob) {
+                modern_scroll = std::clamp(modern_scroll, -0.38f, max_s + 0.38f);
+                touch_vel *= std::exp(-22.0f * dt);
+            } else {
+                touch_vel *= std::exp(-3.8f * dt);
+            }
+            if ((oob && std::fabs(touch_vel) < 0.8f) || (!oob && std::fabs(touch_vel) < 0.15f)) {
+                touch_coast_active = false;
+                touch_vel = 0.0f;
+            }
+        } else if (modern_scroll_free) {
+            const float clamped = std::clamp(modern_scroll, 0.0f, max_s);
+            modern_scroll += (clamped - modern_scroll) * std::min(1.0f, dt * 16.0f);
+            if (std::fabs(clamped - modern_scroll) < 0.002f) {
+                modern_scroll = clamped;
+            }
+        } else {
+            const float target_s = ModernTargetScroll();
+            modern_scroll += (target_s - modern_scroll) * std::min(1.0f, dt * 12.0f);
+            if (std::fabs(target_s - modern_scroll) < 0.002f) {
+                modern_scroll = target_s;
+            }
+        }
+    }
+}
+
 Request App::UpdateTouch(const Input& in) {
+    if (modern_now) {
+        if (in.touch) {
+            const float dt = std::max(last_dt, 0.004f);
+            if (!touch_was) {
+                touch_x0 = touch_prev_x = touch_x = in.tx;
+                touch_y0 = touch_prev_y = touch_y = in.ty;
+                touch_time = 0.0f;
+                touch_edge = 0.0f;
+                touch_axis = 0;
+                touch_dragging = false;
+                touch_list_accum = 0.0f;
+                if (mode == Mode::Shelf && ask == Ask::None && touch_coast_active) {
+                    touch_coast_active = false;
+                    touch_vel = 0.0f;
+                    touch_caught = true;
+                } else {
+                    touch_caught = false;
+                }
+            }
+            const int dx = in.tx - touch_prev_x;
+            const int dy = in.ty - touch_prev_y;
+            touch_prev_x = touch_x = in.tx;
+            touch_prev_y = touch_y = in.ty;
+            touch_time += last_dt;
+            touch_was = true;
+            if (ask != Ask::None) {
+                return {};
+            }
+            const int mx = touch_x - touch_x0;
+            const int my = touch_y - touch_y0;
+            if (mode == Mode::Shelf) {
+                const bool on_bar = (touch_y0 < 54 || touch_y0 > 666);
+                if (!touch_dragging) {
+                    const int thresh = on_bar ? 24 : 12;
+                    if (std::max(std::abs(mx), std::abs(my)) > thresh) {
+                        if (modern_layout == 2 || modern_layout == 3) {
+                            if (std::abs(mx) >= std::abs(my) * 0.7f) {
+                                touch_axis = 1;
+                                touch_dragging = true;
+                            }
+                        } else {
+                            if (std::abs(my) >= std::abs(mx) * 0.85f) {
+                                touch_axis = 2;
+                                touch_dragging = true;
+                            } else {
+                                touch_axis = 1;
+                                touch_dragging = true;
+                            }
+                        }
+                    }
+                }
+                if (touch_dragging && !games.empty()) {
+                    if ((modern_layout == 2 || modern_layout == 3) && touch_axis == 1) {
+                        const float step_px = (modern_layout == 3) ? 240.0f : 153.6f;
+                        float delta = -static_cast<float>(dx) / step_px;
+                        const float max_p = static_cast<float>(games.size() - 1);
+                        if ((position < 0.0f && delta < 0.0f) || (position > max_p && delta > 0.0f)) {
+                            delta *= 0.28f;
+                        }
+                        position = std::clamp(position + delta, -0.45f, max_p + 0.45f);
+                        if (dx != 0) {
+                            const float iv = std::clamp(delta / dt, -28.0f, 28.0f);
+                            touch_vel = touch_vel * 0.50f + iv * 0.50f;
+                        } else {
+                            touch_vel *= std::exp(-18.0f * dt);
+                        }
+                        selected = std::clamp(static_cast<int>(std::lround(position)), 0, static_cast<int>(games.size()) - 1);
+                        flipped = false;
+                    } else if ((modern_layout == 0 || modern_layout == 1 || modern_layout == 4) && touch_axis == 2) {
+                        modern_scroll_free = true;
+                        const float row_px = (modern_layout == 0) ? 204.8f : (modern_layout == 1) ? 152.0f : 57.6f;
+                        float delta = -static_cast<float>(dy) / row_px;
+                        const float max_s = ModernMaxScroll();
+                        if ((modern_scroll < 0.0f && delta < 0.0f) || (modern_scroll > max_s && delta > 0.0f)) {
+                            delta *= 0.28f;
+                        }
+                        modern_scroll = std::clamp(modern_scroll + delta, -0.45f, max_s + 0.45f);
+                        if (dy != 0) {
+                            const float iv = std::clamp(delta / dt, -32.0f, 32.0f);
+                            touch_vel = touch_vel * 0.50f + iv * 0.50f;
+                        } else {
+                            touch_vel *= std::exp(-18.0f * dt);
+                        }
+                    }
+                }
+                return {};
+            }
+            // Non-shelf modern screens (Settings, Sheet, Styles, lists, LogViewer)
+            if (!touch_dragging && std::max(std::abs(mx), std::abs(my)) > 14) {
+                touch_axis = (std::abs(my) >= std::abs(mx)) ? 2 : 1;
+                touch_dragging = true;
+            }
+            if (touch_dragging && touch_axis == 2) {
+                touch_list_accum += static_cast<float>(dy);
+                while (touch_list_accum >= 42.0f) {
+                    touch_list_accum -= 42.0f;
+                    Input step;
+                    step.up = true;
+                    Update(step, 0.0f);
+                }
+                while (touch_list_accum <= -42.0f) {
+                    touch_list_accum += 42.0f;
+                    Input step;
+                    step.down = true;
+                    Update(step, 0.0f);
+                }
+            }
+            return {};
+        }
+        if (!touch_was) {
+            return {};
+        }
+        touch_was = false;
+        const int mx = touch_x - touch_x0;
+        const int my = touch_y - touch_y0;
+        if (ask != Ask::None) {
+            if (std::abs(mx) < 24 && std::abs(my) < 24) {
+                Input as;
+                return AnswerAt(touch_x, touch_y, as) ? Update(as, 0.0f) : Request{};
+            }
+            return {};
+        }
+        if (mode == Mode::Shelf) {
+            if (touch_dragging) {
+                touch_dragging = false;
+                if (modern_layout == 2 || modern_layout == 3) {
+                    if (touch_axis == 1 && !games.empty()) {
+                        const float max_p = static_cast<float>(games.size() - 1);
+                        if (std::fabs(touch_vel) > 0.60f && position >= 0.0f && position <= max_p) {
+                            touch_coast_active = true;
+                            touch_coast_vertical = false;
+                        } else {
+                            selected = std::clamp(static_cast<int>(std::lround(position)), 0, static_cast<int>(games.size()) - 1);
+                            touch_vel = 0.0f;
+                        }
+                    }
+                } else {
+                    if (touch_axis == 2) {
+                        const float max_s = ModernMaxScroll();
+                        if (std::fabs(touch_vel) > 0.35f && modern_scroll >= 0.0f && modern_scroll <= max_s) {
+                            touch_coast_active = true;
+                            touch_coast_vertical = true;
+                        } else {
+                            touch_vel = 0.0f;
+                        }
+                    } else if (touch_axis == 1 && std::abs(mx) > 72 && std::abs(mx) > std::abs(my) * 1.4f) {
+                        StepView(mx > 0 ? -1 : 1);
+                    }
+                }
+                return {};
+            }
+            if (touch_caught) {
+                touch_caught = false;
+                return {};
+            }
+            const Hit* under = nullptr;
+            for (auto it = hits.rbegin(); it != hits.rend(); ++it) {
+                if (touch_x >= it->x0 && touch_x <= it->x1 && touch_y >= it->y0 && touch_y <= it->y1) {
+                    under = &*it;
+                    break;
+                }
+            }
+            if (!under) {
+                return {};
+            }
+            Pressed(under->x0, under->y0, under->x1, under->y1);
+            if (!under->action.empty()) {
+                return DoAction(under->action);
+            }
+            if (under->place >= 0 && !games.empty()) {
+                const int target_idx = std::clamp(under->place, 0, static_cast<int>(games.size()) - 1);
+                if (target_idx == selected) {
+                    return ChooseGame(games[selected]);
+                }
+                SelectHit(*under);
+                return {};
+            }
+            return {};
+        }
+        // Non-shelf modern screen release
+        if (touch_dragging) {
+            touch_dragging = false;
+            if (touch_axis == 1 && std::abs(mx) > 64 && std::abs(mx) > std::abs(my) * 1.3f) {
+                if (mode == Mode::Settings || mode == Mode::Sheet || mode == Mode::Styles) {
+                    Input sw;
+                    sw.l = mx > 0;
+                    sw.r = mx < 0;
+                    return Update(sw, 0.0f);
+                }
+            }
+            return {};
+        }
+        // Tap on non-shelf screen: check category tabs & action hits first, then row hits.
+        for (auto it = hits.rbegin(); it != hits.rend(); ++it) {
+            if (!it->action.empty() && touch_x >= it->x0 && touch_x <= it->x1 && touch_y >= it->y0 && touch_y <= it->y1) {
+                if (mode == Mode::Settings || mode == Mode::Sheet) {
+                    if (it->action == "cat_prev") {
+                        if (mode == Mode::Settings) StepSettingsCat(-1); else StepSheetCat(-1);
+                        return {};
+                    }
+                    if (it->action == "cat_next") {
+                        if (mode == Mode::Settings) StepSettingsCat(1); else StepSheetCat(1);
+                        return {};
+                    }
+                    if (it->action.rfind("cat:", 0) == 0) {
+                        const int idx = std::atoi(it->action.c_str() + 4);
+                        const std::vector<int> cats = (mode == Mode::Settings) ? SettingsCats() : SheetCats();
+                        if (idx >= 0 && idx < static_cast<int>(cats.size())) {
+                            if (mode == Mode::Settings) {
+                                settings_cat = cats[idx];
+                                settings_cursor = 0;
+                            } else {
+                                sheet_cat = cats[idx];
+                                sheet_cursor = 0;
+                            }
+                            Sound::Effect("move");
+                        }
+                        return {};
+                    }
+                }
+                Pressed(it->x0, it->y0, it->x1, it->y1);
+                return DoAction(it->action);
+            }
+        }
+        if (row_lists_active == 1 && !row_hits.empty()) {
+            for (const RowHit& r : row_hits) {
+                if (touch_x >= r.x0 && touch_x < r.x1 && touch_y >= r.y0 && touch_y < r.y1) {
+                    const int steps = r.index - r.cursor;
+                    for (int k = 0; k < std::abs(steps); ++k) {
+                        Input step;
+                        step.down = steps > 0;
+                        step.up = steps < 0;
+                        Update(step, 0.0f);
+                    }
+                    Input as;
+                    as.a = true;
+                    return Update(as, 0.0f);
+                }
+            }
+        }
+        return {};
+    }
     // a finger: a tap is a click where it touched; a slide from side to side moves the games, up and down a list or a grid
     if (in.touch) {
         if (!touch_was) {
@@ -7307,7 +7738,12 @@ std::vector<App::Row> App::SettingsRows() {
                     "own in place of sdmc:/hbmenu.nro, which comes back here after them and opens the homebrew menu (kept as "
                     "/nx2-flow/hbmenu.nro) the rest of the time. Off puts the homebrew menu back.",
                     false});
-    {
+    if (modern_now) {
+        const ModernTheme& mt = CurModernTheme();
+        rows.push_back({"Theme pack", mt.name,
+                        mt.description + "  (< > to switch, A to browse or export theme packs in /nx2-flow/themes/.)",
+                        true});
+    } else {
         std::string said = "The layout's own";
         if (!styles.empty()) {
             if (const auto it = looks.find(CurStyle().id); it != looks.end() && !it->second.Empty()) {
@@ -7466,7 +7902,11 @@ void App::ChangeSetting(int row, int dir, bool press) {
         break;
     case kSetShelf: {
         if (modern_now) {
-            StepModernLayout(dir < 0 ? -1 : 1);
+            if (press) {
+                OpenAppearance(0, Mode::Settings);
+            } else {
+                StepModernLayout(dir < 0 ? -1 : 1);
+            }
             return;
         }
         if (press) {
@@ -7652,6 +8092,14 @@ void App::ChangeSetting(int row, int dir, bool press) {
         }
         return;
     case kSetLookEdit:
+        if (modern_now) {
+            if (press) {
+                OpenStyles();
+            } else {
+                StepModernTheme(dir < 0 ? -1 : 1);
+            }
+            return;
+        }
         if (press) {
             OpenLook();
         }
@@ -8679,9 +9127,70 @@ const char* App::ModernLayoutName(int mode) {
 void App::StepModernLayout(int dir) {
     modern_layout = (modern_layout + (dir < 0 ? kModernLayoutCount - 1 : 1)) % kModernLayoutCount;
     modern_dock_focus = -1;
+    ResetModernScroll(true);
     settings_changed = true;
     SaveSettings();
     Notice(std::string{"Layout: "} + ModernLayoutName(modern_layout));
+}
+
+void App::LoadAllModernThemes() {
+    EnsureModernThemesFolder();
+    modern_themes = LoadModernThemes();
+    modern_theme = 0;
+    for (std::size_t k = 0; k < modern_themes.size(); ++k) {
+        if (modern_themes[k].id == modern_theme_id && modern_themes[k].problem.empty()) {
+            modern_theme = static_cast<int>(k);
+            break;
+        }
+    }
+    if (!modern_themes.empty()) {
+        modern_theme_id = modern_themes[modern_theme].id;
+    }
+}
+
+const ModernTheme& App::CurModernTheme() const {
+    static const ModernTheme kFallback{};
+    if (modern_themes.empty()) {
+        return kFallback;
+    }
+    const int idx = std::clamp(modern_theme, 0, static_cast<int>(modern_themes.size()) - 1);
+    return modern_themes[idx];
+}
+
+void App::UseModernTheme(int idx, bool apply_default_layout) {
+    if (modern_themes.empty()) {
+        return;
+    }
+    const int clamped = std::clamp(idx, 0, static_cast<int>(modern_themes.size()) - 1);
+    const ModernTheme& mt = modern_themes[clamped];
+    if (!mt.problem.empty()) {
+        Notice("Cannot use theme: " + mt.problem, true);
+        return;
+    }
+    modern_theme = clamped;
+    modern_theme_id = mt.id;
+    if (apply_default_layout && mt.default_layout >= 0 && mt.default_layout < kModernLayoutCount) {
+        modern_layout = mt.default_layout;
+        ResetModernScroll(true);
+    }
+    settings_changed = true;
+    SaveSettings();
+    Notice("Theme: " + mt.name);
+}
+
+void App::StepModernTheme(int dir) {
+    if (modern_themes.empty()) {
+        return;
+    }
+    const int n = static_cast<int>(modern_themes.size());
+    int next = modern_theme;
+    for (int step = 0; step < n; ++step) {
+        next = (next + (dir < 0 ? n - 1 : 1)) % n;
+        if (modern_themes[next].problem.empty()) {
+            UseModernTheme(next, false);
+            return;
+        }
+    }
 }
 
 int App::ModernHeroCache(const Game& game, std::string& out_path) const {
@@ -11370,6 +11879,31 @@ Request App::DoAction(const std::string& action) {
         StepModernLayout(-1);
         return {};
     }
+    if (action == "modern_appearance") {
+        OpenAppearance(1, Mode::Shelf);
+        return {};
+    }
+    if (action == "studio_back") {
+        mode = modern_studio_back;
+        return {};
+    }
+    if (action == "studio_tab_0") {
+        modern_studio_tab = 0;
+        styles_cursor = std::clamp(modern_layout, 0, kModernLayoutCount - 1);
+        return {};
+    }
+    if (action == "studio_tab_1") {
+        modern_studio_tab = 1;
+        styles_cursor = std::clamp(modern_theme, 0, std::max(0, static_cast<int>(modern_themes.size()) - 1));
+        return {};
+    }
+    if (action == "studio_tab_prev" || action == "studio_tab_next") {
+        modern_studio_tab ^= 1;
+        styles_cursor = modern_studio_tab == 0
+                            ? std::clamp(modern_layout, 0, kModernLayoutCount - 1)
+                            : std::clamp(modern_theme, 0, std::max(0, static_cast<int>(modern_themes.size()) - 1));
+        return {};
+    }
     if (action == "modern_view_prev") {
         StepView(-1);
         return {};
@@ -13183,12 +13717,94 @@ bool App::DrawStyleShelf(Canvas& c, const ShelfView& shelf, const std::function<
     return true;
 }
 
+void App::OpenAppearance(int tab, Mode back) {
+    modern_studio_tab = std::clamp(tab, 0, 1);
+    modern_studio_back = back;
+    styles_cursor = modern_studio_tab == 0
+                        ? std::clamp(modern_layout, 0, kModernLayoutCount - 1)
+                        : std::clamp(modern_theme, 0, std::max(0, static_cast<int>(modern_themes.size()) - 1));
+    mode = Mode::Styles;
+}
+
 void App::OpenStyles() {
+    if (modern_now) {
+        OpenAppearance(1, Mode::Settings);
+        return;
+    }
     styles_cursor = style;
     mode = Mode::Styles;
 }
 
 void App::UpdateStyles(const Input& in) {
+    if (modern_now) {
+        if (in.b) {
+            mode = modern_studio_back;
+            return;
+        }
+        if (in.l || in.r) {
+            modern_studio_tab ^= 1;
+            styles_cursor = modern_studio_tab == 0
+                                ? std::clamp(modern_layout, 0, kModernLayoutCount - 1)
+                                : std::clamp(modern_theme, 0, std::max(0, static_cast<int>(modern_themes.size()) - 1));
+            return;
+        }
+        if (in.zl || in.zr) {
+            light = !light;
+            ApplyLook();
+            settings_changed = true;
+            SaveSettings();
+            Notice(light ? "Appearance: Light" : "Appearance: Dark");
+            return;
+        }
+        if (modern_studio_tab == 0) {
+            styles_cursor = std::clamp(styles_cursor, 0, kModernLayoutCount - 1);
+            if (in.up && styles_cursor > 0) {
+                --styles_cursor;
+            }
+            if (in.down && styles_cursor < kModernLayoutCount - 1) {
+                ++styles_cursor;
+            }
+            if (in.a) {
+                modern_layout = styles_cursor;
+                modern_dock_focus = -1;
+                ResetModernScroll(true);
+                settings_changed = true;
+                SaveSettings();
+                Notice(std::string{"Layout: "} + ModernLayoutName(modern_layout));
+            }
+            return;
+        }
+        const int n = static_cast<int>(modern_themes.size());
+        if (in.y) {
+            LoadAllModernThemes();
+            styles_cursor = std::min(styles_cursor, std::max(0, static_cast<int>(modern_themes.size()) - 1));
+            Notice("Reloaded " + Count(modern_themes.size(), "theme", "themes"));
+            return;
+        }
+        if (n == 0) {
+            return;
+        }
+        styles_cursor = std::clamp(styles_cursor, 0, n - 1);
+        if (in.up && styles_cursor > 0) {
+            --styles_cursor;
+        }
+        if (in.down && styles_cursor < n - 1) {
+            ++styles_cursor;
+        }
+        if (in.a) {
+            UseModernTheme(styles_cursor, true);
+        }
+        if (in.x) {
+            std::string to, error;
+            if (ExportModernTheme(modern_themes[styles_cursor], to, error)) {
+                LoadAllModernThemes();
+                Notice("Exported to " + to + "/");
+            } else {
+                Notice(error, true);
+            }
+        }
+        return;
+    }
     const int n = static_cast<int>(styles.size());
     if (in.b) {
         mode = Mode::Settings;

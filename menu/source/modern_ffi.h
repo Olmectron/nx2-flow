@@ -35,6 +35,33 @@ struct Nx2HitOut {
     char action[32];
 };
 
+struct Nx2ThemeSkin {
+    int active;                // 0 = Default (Cocoon), 1 = custom skin active
+    int dynamic_accent;        // 1 = extract per-game icon accent, 0 = lock to skin accent
+    std::uint32_t bg;          // 0xAARRGGBB (0 = inherit dark/light default)
+    std::uint32_t bg_bottom;
+    std::uint32_t card;
+    std::uint32_t card_soft;
+    std::uint32_t raised;
+    std::uint32_t pill;
+    std::uint32_t border;
+    std::uint32_t text;
+    std::uint32_t text_dim;
+    std::uint32_t text_faint;
+    std::uint32_t accent;      // 0xAARRGGBB (0 = default Cocoon Mint)
+    std::uint32_t accent_on;   // 0xAARRGGBB (0 = auto contrast from accent)
+    std::uint32_t sw2;         // 0 = default Switch 2 badge color
+    std::uint32_t sw1;         // 0 = default Switch 1 badge color
+    float card_radius;         // <= 0 = default (22.0), else clamped 6..32
+    float tile_radius;         // <= 0 = layout default, else clamped 4..32
+    float card_alpha;          // <= 0 = default, else clamped 0.35..1.0
+    float backdrop_blur;       // < 0 = default (1.0), else 0.0 (sharp) .. 1.0 (full blur)
+    float backdrop_dim;        // < 0 = default, else 0.0..0.85
+    float backdrop_opacity;    // < 0 = default, else 0.0 (off) .. 1.0
+    std::uint64_t wallpaper_tex_key; // optional custom wallpaper texture key
+    int wallpaper_over_hero;   // 1 = always show theme wallpaper; 0 = game hero takes priority
+};
+
 struct Nx2Theme {
     int light;
     int show_fps;
@@ -51,6 +78,7 @@ struct Nx2Theme {
     int notice_error;
     const char* busy;
     const char* loading_line;
+    Nx2ThemeSkin skin;
 };
 
 struct Nx2Hint {
@@ -150,6 +178,7 @@ struct Nx2ShelfFrame {
     const char* sel_content;
     const char* sel_save_info;
     const char* sel_modified;
+    float scroll_pos;
 };
 
 struct Nx2TwoColFrame {
@@ -247,6 +276,36 @@ struct Nx2ProgressFrame {
     int hint_count;
 };
 
+struct Nx2AppearanceItem {
+    const char* name;
+    const char* sub;
+    const char* description;
+    const char* error;
+    const char* badge;
+    int is_active;
+    int layout_id;
+    std::uint32_t swatch_bg;
+    std::uint32_t swatch_card;
+    std::uint32_t swatch_accent;
+    std::uint32_t swatch_text;
+    const char* spec1;
+    const char* spec2;
+    const char* spec3;
+    const char* spec4;
+};
+
+struct Nx2AppearanceFrame {
+    int active_tab;     // 0 = Layouts, 1 = Themes
+    int active_layout;  // 0..4
+    int preview_layout; // 0..4 (live stage layout preview)
+    int is_light;       // 0 = dark, 1 = light
+    const Nx2AppearanceItem* items;
+    int item_count;
+    int cursor;
+    const Nx2Hint* hints;
+    int hint_count;
+};
+
 #ifdef __SWITCH2__
 extern "C" {
 int nx2_mtp_start(int prio, int core, char* err_buf, std::size_t err_len);
@@ -267,6 +326,7 @@ int nx2_modern_render_list(const Nx2Theme* theme, const Nx2ListFrame* frame, con
 int nx2_modern_render_transfer(const Nx2Theme* theme, const Nx2TransferFrame* frame, const Nx2Ask* ask, Nx2HitOut* hits_out, int max_hits);
 int nx2_modern_render_log(const Nx2Theme* theme, const Nx2LogFrame* frame, const Nx2Ask* ask, Nx2HitOut* hits_out, int max_hits);
 int nx2_modern_render_progress(const Nx2Theme* theme, const Nx2ProgressFrame* frame, const Nx2Ask* ask, Nx2HitOut* hits_out, int max_hits);
+int nx2_modern_render_appearance(const Nx2Theme* theme, const Nx2AppearanceFrame* frame, const Nx2Ask* ask, Nx2HitOut* hits_out, int max_hits);
 int nx2_modern_render_rgba_fallback(const std::uint8_t* rgba, int w, int h);
 }
 #else
@@ -290,5 +350,6 @@ inline int nx2_modern_render_list(const Nx2Theme*, const Nx2ListFrame*, const Nx
 inline int nx2_modern_render_transfer(const Nx2Theme*, const Nx2TransferFrame*, const Nx2Ask*, Nx2HitOut*, int) { return 0; }
 inline int nx2_modern_render_log(const Nx2Theme*, const Nx2LogFrame*, const Nx2Ask*, Nx2HitOut*, int) { return 0; }
 inline int nx2_modern_render_progress(const Nx2Theme*, const Nx2ProgressFrame*, const Nx2Ask*, Nx2HitOut*, int) { return 0; }
+inline int nx2_modern_render_appearance(const Nx2Theme*, const Nx2AppearanceFrame*, const Nx2Ask*, Nx2HitOut*, int) { return 0; }
 inline int nx2_modern_render_rgba_fallback(const std::uint8_t*, int, int) { return 0; }
 #endif

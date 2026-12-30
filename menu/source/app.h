@@ -19,6 +19,7 @@
 #include "diagnostics.h"
 #include "extract.h"
 #include "library.h"
+#include "modern_theme.h"
 #include "nup_health.h"
 #include "parts.h"
 #include "platform.h"
@@ -388,6 +389,16 @@ private:
     static constexpr int kModernLayoutCount = 5;
     static const char* ModernLayoutName(int mode);
     void StepModernLayout(int dir);
+    std::vector<ModernTheme> modern_themes;
+    int modern_theme{0};
+    std::string modern_theme_id{"default"};
+    void LoadAllModernThemes();
+    const ModernTheme& CurModernTheme() const;
+    void UseModernTheme(int idx, bool apply_default_layout = false);
+    void StepModernTheme(int dir);
+    int modern_studio_tab{1}; // 0 = Layouts, 1 = Themes
+    Mode modern_studio_back{Mode::Settings};
+    void OpenAppearance(int tab, Mode back);
     int modern_dock_focus{-1};
     int ModernCols() const { return 6; }
     int ModernRows() const { return modern_layout == 1 ? 4 : 3; }
@@ -570,6 +581,20 @@ private:
     bool touch_was{};
     int touch_x0{}, touch_y0{}, touch_x{}, touch_y{};
     float touch_time{};
+    float modern_scroll{};
+    bool modern_scroll_free{};
+    int touch_prev_x{}, touch_prev_y{};
+    int touch_axis{};          // 0 = undecided, 1 = horizontal, 2 = vertical
+    bool touch_dragging{};
+    bool touch_caught{};
+    bool touch_coast_active{};
+    bool touch_coast_vertical{};
+    float touch_vel{};         // items/sec (horizontal) or rows/sec (vertical)
+    float touch_list_accum{};
+    void ResetModernScroll(bool snap = true);
+    float ModernMaxScroll() const;
+    float ModernTargetScroll() const;
+    void UpdateModernScrollPhysics(float dt, bool pad_used);
     Request UpdateTouch(const Input& in);
     /// A jump through the games: `n` places, or to the next first letter (`letter` +1 or -1).
     void Jump(int n, int letter = 0);

@@ -32,6 +32,15 @@ const BOTTOM_Y: f32 = 842.0;
 const BOTTOM_H: f32 = 40.0;
 const CARD_RAD: f32 = 22.0;
 
+fn floor_f32(x: f32) -> isize {
+    let i = x as isize;
+    if (i as f32) > x { i - 1 } else { i }
+}
+
+fn round_f32(x: f32) -> isize {
+    if x >= 0.0 { (x + 0.5) as isize } else { (x - 0.5) as isize }
+}
+
 #[derive(Copy, Clone)]
 pub struct Palette {
     bg: Color,
@@ -133,8 +142,52 @@ impl Palette {
         }
     }
 
-    pub fn with_accent(mut self, rgb: u32, light: bool, has_backdrop: bool) -> Self {
-        if rgb != 0 {
+    pub fn apply_skin(mut self, skin: &Nx2ThemeSkin, light: bool) -> Self {
+        if skin.active == 0 {
+            return self;
+        }
+        if let Some(c) = argb_color(skin.bg) { self.bg = c; }
+        if let Some(c) = argb_color(skin.bg_bottom) { self.bg_bottom = c; }
+        if let Some(c) = argb_color(skin.card) { self.card = c; }
+        if let Some(c) = argb_color(skin.card_soft) { self.card_soft = c; }
+        if let Some(c) = argb_color(skin.raised) { self.raised = c; }
+        if let Some(c) = argb_color(skin.pill) { self.pill = c; }
+        if let Some(c) = argb_color(skin.border) {
+            self.border = c;
+            self.sep = c.with_alpha(c.a * 0.75);
+        }
+        if let Some(c) = argb_color(skin.text) { self.text = c; }
+        if let Some(c) = argb_color(skin.text_dim) { self.text_dim = c; }
+        if let Some(c) = argb_color(skin.text_faint) { self.text_faint = c; }
+        if let Some(c) = argb_color(skin.sw2) { self.sw2 = c; }
+        if let Some(c) = argb_color(skin.sw1) { self.sw1 = c; }
+        if let Some(c) = argb_color(skin.accent) {
+            self.accent = c;
+            self.accent_soft = c.with_alpha(if light { 0.18 } else { 0.24 });
+            if let Some(on) = argb_color(skin.accent_on) {
+                self.accent_on = on;
+            } else {
+                let luma = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+                self.accent_on = if luma > 0.56 {
+                    Color::rgb(0x0C, 0x12, 0x16)
+                } else {
+                    Color::rgb(0xFF, 0xFF, 0xFF)
+                };
+            }
+        } else if let Some(on) = argb_color(skin.accent_on) {
+            self.accent_on = on;
+        }
+        if skin.card_alpha > 0.0 {
+            let a = skin.card_alpha.clamp(0.35, 1.0);
+            self.card = self.card.with_alpha(a);
+            self.card_soft = self.card_soft.with_alpha((a * 0.94).clamp(0.32, 1.0));
+        }
+        self
+    }
+
+    pub fn with_accent(mut self, rgb: u32, light: bool, has_backdrop: bool, skin: &Nx2ThemeSkin) -> Self {
+        let allow_dynamic = skin.active == 0 || skin.dynamic_accent != 0;
+        if rgb != 0 && allow_dynamic {
             let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
             let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
             let b = (rgb & 0xFF) as f32 / 255.0;
@@ -159,16 +212,24 @@ impl Palette {
             };
             self.accent_soft = accent.with_alpha(if light { 0.18 } else { 0.24 });
         }
-        if has_backdrop {
-            if light {
-                self.card = Color::rgba_u8(0xFF, 0xFF, 0xFF, 0xE0);
-                self.card_soft = Color::rgba_u8(0xFF, 0xFF, 0xFF, 0xD4);
-            } else {
-                self.card = Color::rgba_u8(0x17, 0x1A, 0x21, 0xDC);
-                self.card_soft = Color::rgba_u8(0x17, 0x1A, 0x21, 0xCC);
-            }
+        if has_backdrop && !(skin.active != 0 && skin.card_alpha > 0.0) {
+            self.card = self.card.with_alpha(if light { 0.88 } else { 0.86 });
+            self.card_soft = self.card_soft.with_alpha(if light { 0.83 } else { 0.80 });
         }
         self
+    }
+}
+
+fn argb_color(argb: u32) -> Option<Color> {
+    if argb == 0 {
+        None
+    } else {
+        Some(Color::rgba_u8(
+            ((argb >> 16) & 0xFF) as u8,
+            ((argb >> 8) & 0xFF) as u8,
+            (argb & 0xFF) as u8,
+            ((argb >> 24) & 0xFF) as u8,
+        ))
     }
 }
 
@@ -255,7 +316,7 @@ impl<'a> UiCtx<'a> {
     ) -> Self {
         dl.clear(CANVAS_W, CANVAS_H);
         hits.clear();
-        let pal = Palette::for_theme(theme.light != 0);
+        let pal = Palette::for_theme(theme.light != 0).apply_skin(&theme.skin, theme.light != 0);
         Self {
             dl,
             fonts,
@@ -330,7 +391,49 @@ impl<'a> UiCtx<'a> {
         });
     }
 
+    fn card_rad(&self) -> f32 {
+        if self.theme.skin.active != 0 && self.theme.skin.card_radius > 0.0 {
+            self.theme.skin.card_radius.clamp(6.0, 32.0)
+        } else {
+            CARD_RAD
+        }
+    }
+
+    fn tile_rad(&self, default_rad: f32) -> f32 {
+        if self.theme.skin.active != 0 && self.theme.skin.tile_radius > 0.0 {
+            self.theme.skin.tile_radius.clamp(4.0, 32.0)
+        } else {
+            default_rad
+        }
+    }
+
+    fn draw_wallpaper_layer(&mut self, tex: TextureId, default_blur: f32, default_dim: f32, default_opacity: f32) {
+        let sk = &self.theme.skin;
+        let blur = if sk.active != 0 && sk.backdrop_blur >= 0.0 { sk.backdrop_blur } else { default_blur };
+        let dim = if sk.active != 0 && sk.backdrop_dim >= 0.0 { sk.backdrop_dim } else { default_dim };
+        let opacity = if sk.active != 0 && sk.backdrop_opacity >= 0.0 { sk.backdrop_opacity } else { default_opacity };
+        if opacity <= 0.001 {
+            return;
+        }
+        let full = Rect::new(0.0, 0.0, CANVAS_W, CANVAS_H);
+        if blur <= 0.01 {
+            self.dl.image_flat(tex, full, 0.0, opacity.clamp(0.0, 1.0), 1.0, 0.0);
+            if dim > 0.001 {
+                self.dl.rect(full, 0.0, self.pal.bg.with_alpha(dim.clamp(0.0, 0.85)));
+            }
+        } else {
+            self.dl.cmds.push(DrawCmd::BlurredBackdrop {
+                texture: tex,
+                rect: full,
+                blur_amount: blur.clamp(0.05, 1.0),
+                darken: dim.clamp(0.0, 0.85),
+                opacity: opacity.clamp(0.0, 1.0),
+            });
+        }
+    }
+
     fn draw_bg(&mut self) {
+        let light = self.theme.light != 0;
         self.dl.gradient(
             Rect::new(0.0, 0.0, CANVAS_W, CANVAS_H),
             0.0,
@@ -338,10 +441,15 @@ impl<'a> UiCtx<'a> {
             self.pal.bg_bottom,
             GradientDir::Vertical,
         );
+        if self.theme.skin.active != 0 {
+            if let Some(wtex) = self.tex_id(self.theme.skin.wallpaper_tex_key) {
+                self.draw_wallpaper_layer(wtex, 0.85, if light { 0.14 } else { 0.34 }, if light { 0.36 } else { 0.56 });
+            }
+        }
         self.dl.gradient(
             Rect::new(0.0, 0.0, CANVAS_W, 320.0),
             0.0,
-            self.pal.accent.with_alpha(if self.theme.light != 0 { 0.06 } else { 0.05 }),
+            self.pal.accent.with_alpha(if light { 0.06 } else { 0.05 }),
             Color::rgba_u8(0, 0, 0, 0),
             GradientDir::Vertical,
         );
@@ -349,9 +457,7 @@ impl<'a> UiCtx<'a> {
 
     fn draw_bg_with_backdrop(&mut self, hero_tex_key: u64, fallback_icon_key: u64) {
         let light = self.theme.light != 0;
-        let hero_tex = self.tex_id(hero_tex_key);
-        let icon_tex = if hero_tex.is_none() { self.tex_id(fallback_icon_key) } else { None };
-
+        let sk = &self.theme.skin;
         self.dl.gradient(
             Rect::new(0.0, 0.0, CANVAS_W, CANVAS_H),
             0.0,
@@ -360,71 +466,74 @@ impl<'a> UiCtx<'a> {
             GradientDir::Vertical,
         );
 
-        if let Some(htex) = hero_tex {
-            self.dl.cmds.push(DrawCmd::BlurredBackdrop {
-                texture: htex,
-                rect: Rect::new(0.0, 0.0, CANVAS_W, CANVAS_H),
-                blur_amount: 1.0,
-                darken: if light { 0.12 } else { 0.30 },
-                opacity: if light { 0.36 } else { 0.64 },
-            });
-            self.dl.gradient(
-                Rect::new(0.0, 0.0, CANVAS_W, CANVAS_H * 0.55),
-                0.0,
-                self.pal.bg.with_alpha(0.32),
-                self.pal.bg.with_alpha(0.18),
-                GradientDir::Vertical,
-            );
-            self.dl.gradient(
-                Rect::new(0.0, CANVAS_H * 0.55, CANVAS_W, CANVAS_H * 0.45),
-                0.0,
-                self.pal.bg.with_alpha(0.18),
-                self.pal.bg_bottom.with_alpha(0.62),
-                GradientDir::Vertical,
-            );
-            self.dl.gradient(
-                Rect::new(0.0, 0.0, CANVAS_W, 340.0),
-                0.0,
-                self.pal.accent.with_alpha(if light { 0.06 } else { 0.08 }),
-                Color::rgba_u8(0, 0, 0, 0),
-                GradientDir::Vertical,
-            );
-        } else if let Some(itex) = icon_tex {
-            self.dl.cmds.push(DrawCmd::BlurredBackdrop {
-                texture: itex,
-                rect: Rect::new(0.0, 0.0, CANVAS_W, CANVAS_H),
-                blur_amount: 1.0,
-                darken: if light { 0.20 } else { 0.44 },
-                opacity: if light { 0.20 } else { 0.34 },
-            });
-            self.dl.gradient(
-                Rect::new(0.0, 0.0, CANVAS_W, CANVAS_H),
-                0.0,
-                self.pal.bg.with_alpha(0.32),
-                self.pal.bg_bottom.with_alpha(0.62),
-                GradientDir::Vertical,
-            );
-            self.dl.gradient(
-                Rect::new(0.0, 0.0, CANVAS_W, 340.0),
-                0.0,
-                self.pal.accent.with_alpha(if light { 0.06 } else { 0.08 }),
-                Color::rgba_u8(0, 0, 0, 0),
-                GradientDir::Vertical,
-            );
-        } else {
-            self.dl.gradient(
-                Rect::new(0.0, 0.0, CANVAS_W, 320.0),
-                0.0,
-                self.pal.accent.with_alpha(if light { 0.06 } else { 0.05 }),
-                Color::rgba_u8(0, 0, 0, 0),
-                GradientDir::Vertical,
-            );
+        let suppress = sk.active != 0 && sk.backdrop_opacity >= 0.0 && sk.backdrop_opacity <= 0.001;
+        if !suppress {
+            let hero_tex = self.tex_id(hero_tex_key);
+            let wp_tex = if sk.active != 0 { self.tex_id(sk.wallpaper_tex_key) } else { None };
+            let icon_tex = self.tex_id(fallback_icon_key);
+
+            let (chosen, is_icon) = if sk.active != 0 && sk.wallpaper_over_hero != 0 {
+                if let Some(w) = wp_tex { (Some(w), false) }
+                else if let Some(h) = hero_tex { (Some(h), false) }
+                else { (icon_tex, true) }
+            } else if let Some(h) = hero_tex {
+                (Some(h), false)
+            } else if let Some(w) = wp_tex {
+                (Some(w), false)
+            } else {
+                (icon_tex, true)
+            };
+
+            if let Some(tex) = chosen {
+                if is_icon {
+                    self.draw_wallpaper_layer(tex, 1.0, if light { 0.20 } else { 0.44 }, if light { 0.20 } else { 0.34 });
+                    self.dl.gradient(
+                        Rect::new(0.0, 0.0, CANVAS_W, CANVAS_H),
+                        0.0,
+                        self.pal.bg.with_alpha(0.32),
+                        self.pal.bg_bottom.with_alpha(0.62),
+                        GradientDir::Vertical,
+                    );
+                } else {
+                    self.draw_wallpaper_layer(tex, 1.0, if light { 0.12 } else { 0.30 }, if light { 0.36 } else { 0.64 });
+                    self.dl.gradient(
+                        Rect::new(0.0, 0.0, CANVAS_W, CANVAS_H * 0.55),
+                        0.0,
+                        self.pal.bg.with_alpha(0.32),
+                        self.pal.bg.with_alpha(0.18),
+                        GradientDir::Vertical,
+                    );
+                    self.dl.gradient(
+                        Rect::new(0.0, CANVAS_H * 0.55, CANVAS_W, CANVAS_H * 0.45),
+                        0.0,
+                        self.pal.bg.with_alpha(0.18),
+                        self.pal.bg_bottom.with_alpha(0.62),
+                        GradientDir::Vertical,
+                    );
+                }
+                self.dl.gradient(
+                    Rect::new(0.0, 0.0, CANVAS_W, 340.0),
+                    0.0,
+                    self.pal.accent.with_alpha(if light { 0.06 } else { 0.08 }),
+                    Color::rgba_u8(0, 0, 0, 0),
+                    GradientDir::Vertical,
+                );
+                return;
+            }
         }
+        self.dl.gradient(
+            Rect::new(0.0, 0.0, CANVAS_W, 320.0),
+            0.0,
+            self.pal.accent.with_alpha(if light { 0.06 } else { 0.05 }),
+            Color::rgba_u8(0, 0, 0, 0),
+            GradientDir::Vertical,
+        );
     }
 
     fn draw_card(&mut self, r: Rect, radius: f32) {
-        self.dl.rect(Rect::new(r.x, r.y + 5.0, r.w, r.h), radius, self.pal.shadow);
-        self.dl.stroked_rect(r, radius, self.pal.card, self.pal.border, 1.25);
+        let rad = if (radius - CARD_RAD).abs() < 2.5 { self.card_rad() } else { radius };
+        self.dl.rect(Rect::new(r.x, r.y + 5.0, r.w, r.h), rad, self.pal.shadow);
+        self.dl.stroked_rect(r, rad, self.pal.card, self.pal.border, 1.25);
     }
 
     fn draw_tag_pill(&mut self, x: f32, y: f32, h: f32, text: &str, bg: Color, fg: Color) -> f32 {
@@ -546,6 +655,11 @@ impl<'a> UiCtx<'a> {
     }
 
     fn draw_top_status_pill(&mut self, right_x: f32, y: f32, h: f32) -> f32 {
+        let fps_str = if self.theme.show_fps != 0 {
+            format!("{} fps", (self.theme.fps + 0.5) as i32)
+        } else {
+            String::new()
+        };
         let mtp_live = self.mtp.active != 0 && self.mtp.state >= 2 && self.mtp.state <= 4;
         let src_lbl = unsafe { cstr(self.theme.source_label) };
         let clk = self.sys.clock_str();
@@ -560,6 +674,11 @@ impl<'a> UiCtx<'a> {
             sys_str.push_str(clk);
         }
 
+        let fps_w = if !fps_str.is_empty() {
+            self.fonts.measure_line(&fps_str, 13.5, 0.0, FontWeight::ExtraBold) + 18.0
+        } else {
+            0.0
+        };
         let mtp_w = if mtp_live {
             self.fonts.measure_line("MTP", 14.0, 0.2, FontWeight::ExtraBold) + 28.0
         } else {
@@ -575,11 +694,16 @@ impl<'a> UiCtx<'a> {
         } else {
             0.0
         };
-        let w = (mtp_w + src_w + sys_w + 24.0).max(96.0);
+        let w = (fps_w + mtp_w + src_w + sys_w + 24.0).max(96.0);
         let r = Rect::new(right_x - w, y, w, h);
         self.dl.stroked_rect(r, h * 0.5, self.pal.card_soft, self.pal.border, 1.0);
 
         let mut cx = r.x + 16.0;
+        if !fps_str.is_empty() {
+            let ty = self.fonts.center_y_in(y, h, 13.5, FontWeight::ExtraBold);
+            self.dl.text_weighted(&fps_str, cx, ty, 13.5, 0.0, FontWeight::ExtraBold, self.pal.accent, 0.0, 1, TextAlign::Left);
+            cx += fps_w;
+        }
         if mtp_live {
             self.dl.rect(Rect::new(cx, y + (h - 9.0) * 0.5, 9.0, 9.0), 4.5, self.pal.ready);
             let ty = self.fonts.center_y_in(y, h, 14.0, FontWeight::ExtraBold);
@@ -672,6 +796,7 @@ impl<'a> UiCtx<'a> {
     }
 
     fn draw_tile(&mut self, item: &Nx2ShelfItem, r: Rect, rad: f32, focused: bool, compact: bool) {
+        let rad = self.tile_rad(rad);
         self.dl.rect(Rect::new(r.x, r.y + 4.0, r.w, r.h), rad, self.pal.shadow);
 
         if item.is_folder != 0 {
@@ -1016,7 +1141,7 @@ impl<'a> UiCtx<'a> {
         }
     }
 
-    fn draw_shelf_controls(&mut self, frame: &Nx2ShelfFrame, sel_is_folder: bool) {
+    fn draw_shelf_controls(&mut self, frame: &Nx2ShelfFrame, sel_is_folder: bool, has_items: bool) {
         let h = BOTTOM_H;
         let y = BOTTOM_Y;
         let mtp_live = self.mtp.active != 0 && self.mtp.state >= 2 && self.mtp.state <= 4;
@@ -1024,14 +1149,22 @@ impl<'a> UiCtx<'a> {
         let play_lbl = if sel_is_folder { "Open" } else { "Play" };
         let xfer_lbl = if mtp_live { "MTP Live" } else { "Transfer / MTP" };
 
-        let pills: [(&str, &str, bool, &str); 6] = [
+        let all_pills: [(&str, &str, bool, &str); 7] = [
             ("A", play_lbl, true, "play"),
             ("X", "Options", false, "modern_options"),
             ("Y", "Info", false, "modern_info"),
             ("RS", lname, false, "modern_layout_next"),
+            ("LS", "Appearance", false, "modern_appearance"),
             ("+", xfer_lbl, false, "transfer"),
             ("-", "Settings", false, "settings"),
         ];
+        let empty_pills: [(&str, &str, bool, &str); 4] = [
+            ("RS", lname, false, "modern_layout_next"),
+            ("LS", "Appearance", false, "modern_appearance"),
+            ("+", xfer_lbl, true, "transfer"),
+            ("-", "Settings", false, "settings"),
+        ];
+        let pills: &[(&str, &str, bool, &str)] = if has_items { &all_pills } else { &empty_pills };
 
         let mut total = 0.0;
         for (i, (k, l, _, act)) in pills.iter().enumerate() {
@@ -1041,7 +1174,7 @@ impl<'a> UiCtx<'a> {
             }
         }
         let mut x = ((CANVAS_W - total) * 0.5).max(MARGIN_X);
-        for (k, l, primary, act) in pills {
+        for &(k, l, primary, act) in pills {
             if act == "transfer" && mtp_live {
                 let w = self.measure_key_pill(k, l) + 16.0;
                 let r = Rect::new(x, y, w, h);
@@ -1077,10 +1210,11 @@ impl<'a> UiCtx<'a> {
     fn draw_empty_hero(&mut self, frame: &Nx2ShelfFrame, hero_r: Rect) {
         let empty_t = unsafe { cstr(frame.empty_title) };
         let empty_b = unsafe { cstr(frame.empty_body) };
+        let title_y = hero_r.y + (hero_r.h - 94.0) * 0.5;
         self.dl.text_weighted(
             if empty_t.is_empty() { "No items in this view" } else { empty_t },
             hero_r.x + 40.0,
-            hero_r.y + hero_r.h * 0.34,
+            title_y,
             32.0,
             -0.4,
             FontWeight::ExtraBold,
@@ -1092,7 +1226,7 @@ impl<'a> UiCtx<'a> {
         self.dl.text_weighted(
             empty_b,
             hero_r.x + 80.0,
-            hero_r.y + hero_r.h * 0.34 + 54.0,
+            title_y + 48.0,
             18.0,
             0.0,
             FontWeight::Medium,
@@ -1106,18 +1240,17 @@ impl<'a> UiCtx<'a> {
     /// Mode 0: Pure full-canvas 6x3 icon grid (no top hero card; hover tags live on focused icon).
     fn draw_shelf_grid(&mut self, frame: &Nx2ShelfFrame, items: &[Nx2ShelfItem], sel_idx: usize) {
         if items.is_empty() {
-            let empty_r = Rect::new(36.0, 74.0, CANVAS_W - 72.0, 752.0);
-            self.draw_card(empty_r, 22.0);
-            self.draw_empty_hero(frame, empty_r);
             return;
         }
+        let _ = frame;
 
         let cols = 6usize;
         let vis_rows = 3usize;
-        let grid_x = 36.0;
-        let grid_y = 74.0;
-        let grid_w = 1512.0;
-        let grid_h = 752.0;
+        let total_rows = (items.len() + cols - 1) / cols;
+        let grid_x = MARGIN_X;
+        let grid_y = CONTENT_Y;
+        let grid_w = if total_rows > vis_rows { CANVAS_W - MARGIN_X * 2.0 - 16.0 } else { CANVAS_W - MARGIN_X * 2.0 };
+        let grid_h = CONTENT_H;
         let gap_x = 30.0;
         let gap_y = 20.0;
         let caption_h = 24.0;
@@ -1132,21 +1265,23 @@ impl<'a> UiCtx<'a> {
         let total_grid_h = vis_rows as f32 * (tile_sz + caption_h) + (vis_rows - 1) as f32 * gap_y;
         let start_y = grid_y + (grid_h - total_grid_h) * 0.5;
 
-        let total_rows = (items.len() + cols - 1) / cols;
         let sel_row = sel_idx / cols;
-        let first_row = if total_rows <= vis_rows {
-            0
+        let max_fr = total_rows.saturating_sub(vis_rows) as f32;
+        let default_fr = sel_row.saturating_sub(vis_rows / 2).min(total_rows.saturating_sub(vis_rows)) as f32;
+        let scroll_row = if frame.scroll_pos.is_finite() && frame.scroll_pos > -100.0 {
+            frame.scroll_pos.clamp(-0.6, max_fr + 0.6)
         } else {
-            sel_row.saturating_sub(vis_rows / 2).min(total_rows - vis_rows)
+            default_fr
         };
+        let lo_row = (floor_f32(scroll_row) - 1).max(0) as usize;
+        let hi_row = (floor_f32(scroll_row) + vis_rows as isize + 1).min(total_rows as isize - 1).max(0) as usize;
+
+        let clip_r = Rect::new(MARGIN_X - 14.0, CONTENT_Y - 6.0, CANVAS_W - (MARGIN_X - 14.0) * 2.0, CONTENT_H + 12.0);
+        self.dl.cmds.push(DrawCmd::PushClip(clip_r));
 
         // Draw unfocused tiles first, then focused tile on top so its expanded glow & hover tags never clip.
         let mut focused_draw: Option<(Rect, &Nx2ShelfItem)> = None;
-        for r_off in 0..vis_rows {
-            let row_i = first_row + r_off;
-            if row_i >= total_rows {
-                break;
-            }
+        for row_i in lo_row..=hi_row {
             for col_i in 0..cols {
                 let idx = row_i * cols + col_i;
                 if idx >= items.len() {
@@ -1154,7 +1289,7 @@ impl<'a> UiCtx<'a> {
                 }
                 let it = &items[idx];
                 let tx = start_x + col_i as f32 * (tile_sz + gap_x);
-                let ty = start_y + r_off as f32 * (tile_sz + caption_h + gap_y);
+                let ty = start_y + (row_i as f32 - scroll_row) * (tile_sz + caption_h + gap_y);
                 let tr = Rect::new(tx, ty, tile_sz, tile_sz);
                 let focused = idx == sel_idx;
                 if focused {
@@ -1163,7 +1298,11 @@ impl<'a> UiCtx<'a> {
                     self.draw_tile(it, tr, rad, false, false);
                     let title = unsafe { cstr(it.title) };
                     self.dl.text_weighted(title, tx + 2.0, ty + tile_sz + 6.0, 14.0, 0.0, FontWeight::Medium, self.pal.text_dim, tile_sz - 4.0, 1, TextAlign::Center);
-                    self.push_hit_shelf(tr, it.place, it.slot);
+                    let hy0 = tr.y.max(CONTENT_Y);
+                    let hy1 = tr.bottom().min(CONTENT_Y + CONTENT_H);
+                    if hy1 - hy0 >= 20.0 {
+                        self.push_hit_shelf(Rect::new(tr.x, hy0, tr.w, hy1 - hy0), it.place, it.slot);
+                    }
                 }
             }
         }
@@ -1172,16 +1311,21 @@ impl<'a> UiCtx<'a> {
             self.draw_tile(it, fr, rad + 2.0, true, false);
             let title = unsafe { cstr(it.title) };
             self.dl.text_weighted(title, tr.x - 2.0, tr.y + tile_sz + 8.0, 14.5, 0.0, FontWeight::ExtraBold, self.pal.text, tile_sz + 4.0, 1, TextAlign::Center);
-            self.push_hit_shelf(fr, it.place, it.slot);
+            let hy0 = fr.y.max(CONTENT_Y);
+            let hy1 = fr.bottom().min(CONTENT_Y + CONTENT_H);
+            if hy1 - hy0 >= 20.0 {
+                self.push_hit_shelf(Rect::new(fr.x, hy0, fr.w, hy1 - hy0), it.place, it.slot);
+            }
         }
+        self.dl.cmds.push(DrawCmd::PopClip);
 
         if total_rows > vis_rows {
-            let track_x = 1564.0;
+            let track_x = CANVAS_W - MARGIN_X - 5.0;
             let track_y = grid_y + 18.0;
             let track_h = grid_h - 36.0;
             let thumb_h = (track_h * (vis_rows as f32 / total_rows as f32)).max(40.0);
-            let max_fr = (total_rows - vis_rows).max(1) as f32;
-            let thumb_y = track_y + (track_h - thumb_h) * (first_row as f32 / max_fr);
+            let thumb_frac = (scroll_row / max_fr.max(1.0)).clamp(0.0, 1.0);
+            let thumb_y = track_y + (track_h - thumb_h) * thumb_frac;
             self.dl.rect(Rect::new(track_x, track_y, 5.0, track_h), 2.5, self.pal.text.with_alpha(0.08));
             self.dl.rect(Rect::new(track_x, thumb_y, 5.0, thumb_h), 2.5, self.pal.accent.with_alpha(0.75));
         }
@@ -1219,18 +1363,21 @@ impl<'a> UiCtx<'a> {
 
         let total_rows = (items.len() + cols - 1) / cols;
         let sel_row = sel_idx / cols;
-        let first_row = if total_rows <= vis_rows {
-            0
+        let max_fr = total_rows.saturating_sub(vis_rows) as f32;
+        let default_fr = sel_row.saturating_sub(vis_rows / 2).min(total_rows.saturating_sub(vis_rows)) as f32;
+        let scroll_row = if frame.scroll_pos.is_finite() && frame.scroll_pos > -100.0 {
+            frame.scroll_pos.clamp(-0.6, max_fr + 0.6)
         } else {
-            sel_row.saturating_sub(vis_rows / 2).min(total_rows - vis_rows)
+            default_fr
         };
+        let lo_row = (floor_f32(scroll_row) - 1).max(0) as usize;
+        let hi_row = (floor_f32(scroll_row) + vis_rows as isize + 1).min(total_rows as isize - 1).max(0) as usize;
+
+        let clip_r = Rect::new(grid_x - 10.0, grid_y - 6.0, grid_w + 20.0, grid_h + 12.0);
+        self.dl.cmds.push(DrawCmd::PushClip(clip_r));
 
         let mut focused_draw: Option<(Rect, &Nx2ShelfItem)> = None;
-        for r_off in 0..vis_rows {
-            let row_i = first_row + r_off;
-            if row_i >= total_rows {
-                break;
-            }
+        for row_i in lo_row..=hi_row {
             for col_i in 0..cols {
                 let idx = row_i * cols + col_i;
                 if idx >= items.len() {
@@ -1238,7 +1385,7 @@ impl<'a> UiCtx<'a> {
                 }
                 let it = &items[idx];
                 let tx = start_x + col_i as f32 * (tile_sz + gap_x);
-                let ty = start_y + r_off as f32 * (tile_sz + caption_h + gap_y);
+                let ty = start_y + (row_i as f32 - scroll_row) * (tile_sz + caption_h + gap_y);
                 let tr = Rect::new(tx, ty, tile_sz, tile_sz);
                 if idx == sel_idx {
                     focused_draw = Some((tr, it));
@@ -1246,7 +1393,11 @@ impl<'a> UiCtx<'a> {
                     self.draw_tile(it, tr, rad, false, true);
                     let title = unsafe { cstr(it.title) };
                     self.dl.text_weighted(title, tx + 2.0, ty + tile_sz + 4.0, 12.0, 0.0, FontWeight::Medium, self.pal.text_dim, tile_sz - 4.0, 1, TextAlign::Center);
-                    self.push_hit_shelf(tr, it.place, it.slot);
+                    let hy0 = tr.y.max(grid_y);
+                    let hy1 = tr.bottom().min(grid_y + grid_h);
+                    if hy1 - hy0 >= 20.0 {
+                        self.push_hit_shelf(Rect::new(tr.x, hy0, tr.w, hy1 - hy0), it.place, it.slot);
+                    }
                 }
             }
         }
@@ -1255,16 +1406,21 @@ impl<'a> UiCtx<'a> {
             self.draw_tile(it, fr, rad + 2.0, true, true);
             let title = unsafe { cstr(it.title) };
             self.dl.text_weighted(title, tr.x - 2.0, tr.y + tile_sz + 5.0, 12.5, 0.0, FontWeight::ExtraBold, self.pal.text, tile_sz + 4.0, 1, TextAlign::Center);
-            self.push_hit_shelf(fr, it.place, it.slot);
+            let hy0 = fr.y.max(grid_y);
+            let hy1 = fr.bottom().min(grid_y + grid_h);
+            if hy1 - hy0 >= 20.0 {
+                self.push_hit_shelf(Rect::new(fr.x, hy0, fr.w, hy1 - hy0), it.place, it.slot);
+            }
         }
+        self.dl.cmds.push(DrawCmd::PopClip);
 
         if total_rows > vis_rows {
             let track_x = 1120.0;
             let track_y = grid_y + 12.0;
             let track_h = grid_h - 24.0;
             let thumb_h = (track_h * (vis_rows as f32 / total_rows as f32)).max(36.0);
-            let max_fr = (total_rows - vis_rows).max(1) as f32;
-            let thumb_y = track_y + (track_h - thumb_h) * (first_row as f32 / max_fr);
+            let thumb_frac = (scroll_row / max_fr.max(1.0)).clamp(0.0, 1.0);
+            let thumb_y = track_y + (track_h - thumb_h) * thumb_frac;
             self.dl.rect(Rect::new(track_x, track_y, 5.0, track_h), 2.5, self.pal.text.with_alpha(0.08));
             self.dl.rect(Rect::new(track_x, thumb_y, 5.0, thumb_h), 2.5, self.pal.accent.with_alpha(0.75));
         }
@@ -1275,7 +1431,7 @@ impl<'a> UiCtx<'a> {
         let sel = &items[sel_idx];
         let tc = self.pal.tone_color(sel.platform_tone);
 
-        let art_r = Rect::new(side_r.x + 18.0, side_r.y + 18.0, side_r.w - 36.0, 216.0);
+        let art_r = Rect::new(side_r.x + 18.0, side_r.y + 18.0, side_r.w - 36.0, 196.0);
         if let Some(htex) = self.tex_id(frame.hero_tex_key) {
             self.dl.image_flat(htex, art_r, 16.0, 1.0, 1.02, 0.0);
             self.dl.stroked_rect(art_r, 16.0, Color::rgba_u8(0, 0, 0, 0), self.pal.border, 1.25);
@@ -1287,7 +1443,7 @@ impl<'a> UiCtx<'a> {
                 self.pal.raised.with_alpha(0.72),
                 GradientDir::DiagonalTopLeftToBottomRight,
             );
-            let isz = 176.0;
+            let isz = 164.0;
             let ir = Rect::new(art_r.x + (art_r.w - isz) * 0.5, art_r.y + (art_r.h - isz) * 0.5, isz, isz);
             self.draw_tile(sel, ir, 24.0, false, false);
         }
@@ -1299,19 +1455,19 @@ impl<'a> UiCtx<'a> {
         let note_s = unsafe { cstr(sel.note) };
         let err_s = unsafe { cstr(sel.error) };
 
-        let mut cy = art_r.bottom() + 20.0;
-        self.dl.text_weighted(title, px, cy, 26.0, -0.5, FontWeight::ExtraBold, self.pal.text, pw, 3, TextAlign::Left);
-        let tlines = self.fonts.layout_lines(title, 26.0, -0.5, FontWeight::ExtraBold, pw, 3).len().max(1);
-        cy += tlines as f32 * 31.0 + 6.0;
+        let mut cy = art_r.bottom() + 18.0;
+        self.dl.text_weighted(title, px, cy, 25.0, -0.5, FontWeight::ExtraBold, self.pal.text, pw, 2, TextAlign::Left);
+        let tlines = self.fonts.layout_lines(title, 25.0, -0.5, FontWeight::ExtraBold, pw, 2).len().max(1);
+        cy += tlines as f32 * 30.0 + 6.0;
         if !pub_s.is_empty() {
             self.dl.text_weighted(pub_s, px, cy, 16.0, 0.0, FontWeight::Medium, self.pal.text_dim, pw, 1, TextAlign::Left);
-            cy += 28.0;
+            cy += 26.0;
         } else {
-            cy += 8.0;
+            cy += 6.0;
         }
 
         let pills_h = self.draw_meta_pills_wrap(sel, px, cy, side_r.right() - 24.0, 2);
-        cy += pills_h + 16.0;
+        cy += pills_h + 14.0;
 
         if !err_s.is_empty() {
             self.dl.stroked_rect(Rect::new(px, cy, pw, 54.0), 12.0, self.pal.error_bg, self.pal.error.with_alpha(0.45), 1.0);
@@ -1323,9 +1479,11 @@ impl<'a> UiCtx<'a> {
             cy += 62.0;
         }
 
-        let facts_h = (side_r.bottom() - 20.0 - cy).max(110.0);
-        let facts_r = Rect::new(px, side_r.bottom() - 20.0 - facts_h.min(256.0), pw, facts_h.min(256.0));
-        self.draw_facts_table(facts_r, sel, 33.0);
+        let avail_h = (side_r.bottom() - 20.0 - cy).max(0.0);
+        if avail_h >= 120.0 {
+            let facts_r = Rect::new(px, cy, pw, avail_h.min(246.0));
+            self.draw_facts_table(facts_r, sel, 32.0);
+        }
     }
 
     /// Mode 2: Full-width sliding horizontal icon dock + dual-card hero showcase & technical inspector.
@@ -1346,9 +1504,19 @@ impl<'a> UiCtx<'a> {
         let n = items.len() as isize;
         let center_pos = if frame.position.is_finite() { frame.position } else { sel_idx as f32 };
         let max_cam = (items.len() as f32 - vis as f32).max(0.0);
-        let cam = (center_pos - 2.0).clamp(0.0, max_cam);
-        let lo = ((cam as isize) - 1).max(0);
-        let hi = ((cam as isize) + vis as isize + 1).min(n - 1);
+        let raw_cam = center_pos - 2.0;
+        let cam = if raw_cam < 0.0 {
+            raw_cam * 0.45
+        } else if raw_cam > max_cam {
+            max_cam + (raw_cam - max_cam) * 0.45
+        } else {
+            raw_cam
+        };
+        let lo = (floor_f32(cam) - 1).max(0);
+        let hi = (floor_f32(cam) + vis as isize + 2).min(n - 1);
+
+        let dock_clip = Rect::new(MARGIN_X - 12.0, 68.0, CANVAS_W - (MARGIN_X - 12.0) * 2.0, 198.0);
+        self.dl.cmds.push(DrawCmd::PushClip(dock_clip));
 
         let mut focused_draw: Option<(Rect, &Nx2ShelfItem)> = None;
         for raw in lo..=hi {
@@ -1356,21 +1524,37 @@ impl<'a> UiCtx<'a> {
             let it = &items[idx];
             let x = start_x + (idx as f32 - cam) * step;
             let r = Rect::new(x, 87.0, tile_sz, tile_sz);
-            if r.x < MARGIN_X - 36.0 || r.right() > CANVAS_W - MARGIN_X + 36.0 {
+            if r.right() < MARGIN_X - 40.0 || r.x > CANVAS_W - MARGIN_X + 40.0 {
                 continue;
             }
+            let cx = r.x + r.w * 0.5;
+            let in_hit_bounds = cx >= MARGIN_X && cx <= CANVAS_W - MARGIN_X;
             if idx == sel_idx {
                 let fr = Rect::new(r.x - 5.0, 82.0, 168.0, 168.0);
                 focused_draw = Some((fr, it));
             } else {
                 self.draw_tile(it, r, 22.0, false, true);
-                self.push_hit_shelf(r, it.place, it.slot);
+                if in_hit_bounds {
+                    let hx0 = r.x.max(MARGIN_X);
+                    let hx1 = r.right().min(CANVAS_W - MARGIN_X);
+                    if hx1 - hx0 >= 20.0 {
+                        self.push_hit_shelf(Rect::new(hx0, r.y, hx1 - hx0, r.h), it.place, it.slot);
+                    }
+                }
             }
         }
         if let Some((fr, it)) = focused_draw {
             self.draw_tile(it, fr, 24.0, true, true);
-            self.push_hit_shelf(fr, it.place, it.slot);
+            let cx = fr.x + fr.w * 0.5;
+            if cx >= MARGIN_X && cx <= CANVAS_W - MARGIN_X {
+                let hx0 = fr.x.max(MARGIN_X);
+                let hx1 = fr.right().min(CANVAS_W - MARGIN_X);
+                if hx1 - hx0 >= 20.0 {
+                    self.push_hit_shelf(Rect::new(hx0, fr.y, hx1 - hx0, fr.h), it.place, it.slot);
+                }
+            }
         }
+        self.dl.cmds.push(DrawCmd::PopClip);
 
         if items.len() > vis {
             let track_x = MARGIN_X;
@@ -1603,9 +1787,10 @@ impl<'a> UiCtx<'a> {
         let stage_cy = 360.0;
         let n = items.len() as isize;
         let center_pos = if frame.position.is_finite() { frame.position } else { sel_idx as f32 };
+        let center_idx = round_f32(center_pos).clamp(0, n - 1);
         let mut draw_list: Vec<(usize, f32)> = Vec::new();
-        for off in -4isize..=4isize {
-            let raw = sel_idx as isize + off;
+        for off in -5isize..=5isize {
+            let raw = center_idx + off;
             if raw < 0 || raw >= n {
                 continue;
             }
@@ -1637,7 +1822,13 @@ impl<'a> UiCtx<'a> {
                 let dim_a = (abs_d * 0.14).min(0.42);
                 self.dl.rect(r, (26.0 * scale).max(16.0), self.pal.bg.with_alpha(dim_a));
             }
-            self.push_hit_shelf(r, it.place, it.slot);
+            let hx0 = r.x.max(0.0);
+            let hx1 = r.right().min(CANVAS_W);
+            let hy0 = r.y.max(0.0);
+            let hy1 = r.bottom().min(CANVAS_H);
+            if hx1 - hx0 >= 20.0 && hy1 - hy0 >= 20.0 {
+                self.push_hit_shelf(Rect::new(hx0, hy0, hx1 - hx0, hy1 - hy0), it.place, it.slot);
+            }
         }
 
         // Borderless centered info block balanced between the cover glow ring (y = 597) and bottom bar (y = 842)
@@ -1661,31 +1852,36 @@ impl<'a> UiCtx<'a> {
 
     /// Mode 4: Two-column List Detail browser (10 crisp rows on left, rich preview/details card on right).
     fn draw_shelf_list(&mut self, frame: &Nx2ShelfFrame, items: &[Nx2ShelfItem], sel_idx: usize) {
+        if items.is_empty() {
+            return;
+        }
         let left_r = Rect::new(36.0, 74.0, 768.0, 752.0);
         let right_r = Rect::new(824.0, 74.0, 740.0, 752.0);
         self.draw_card(left_r, 22.0);
         self.draw_card(right_r, 22.0);
 
-        if items.is_empty() {
-            self.draw_empty_hero(frame, Rect::new(36.0, 74.0, CANVAS_W - 72.0, 752.0));
-            return;
-        }
-
         let vis = 10usize;
         let row_h = 66.0;
         let gap = 6.0;
-        let first = if items.len() <= vis {
-            0
+        let max_f = items.len().saturating_sub(vis) as f32;
+        let default_f = sel_idx.saturating_sub(vis / 2).min(items.len().saturating_sub(vis)) as f32;
+        let scroll_row = if frame.scroll_pos.is_finite() && frame.scroll_pos > -100.0 {
+            frame.scroll_pos.clamp(-0.6, max_f + 0.6)
         } else {
-            sel_idx.saturating_sub(vis / 2).min(items.len() - vis)
+            default_f
         };
+        let lo_idx = (floor_f32(scroll_row) - 1).max(0) as usize;
+        let hi_idx = (floor_f32(scroll_row) + vis as isize + 1).min(items.len() as isize - 1).max(0) as usize;
         let rx = left_r.x + 18.0;
         let rw = left_r.w - 36.0;
         let ry0 = left_r.y + 19.0;
 
-        for (off, it) in items.iter().skip(first).take(vis).enumerate() {
-            let idx = first + off;
-            let ry = ry0 + off as f32 * (row_h + gap);
+        let list_clip = Rect::new(left_r.x + 8.0, left_r.y + 10.0, left_r.w - 16.0, left_r.h - 20.0);
+        self.dl.cmds.push(DrawCmd::PushClip(list_clip));
+
+        for idx in lo_idx..=hi_idx {
+            let it = &items[idx];
+            let ry = ry0 + (idx as f32 - scroll_row) * (row_h + gap);
             let rr = Rect::new(rx, ry, rw, row_h);
             let focused = idx == sel_idx;
 
@@ -1752,14 +1948,19 @@ impl<'a> UiCtx<'a> {
                 let by = self.fonts.center_y_in(br.y, br.h, 12.5, FontWeight::ExtraBold);
                 self.dl.text_weighted(&plat_lbl, br.x, by, 12.5, 0.2, FontWeight::ExtraBold, bfg, br.w, 1, TextAlign::Center);
             }
-            self.push_hit_shelf(rr, it.place, it.slot);
+            let hy0 = rr.y.max(left_r.y + 10.0);
+            let hy1 = rr.bottom().min(left_r.bottom() - 10.0);
+            if hy1 - hy0 >= 20.0 {
+                self.push_hit_shelf(Rect::new(rr.x, hy0, rr.w, hy1 - hy0), it.place, it.slot);
+            }
         }
+        self.dl.cmds.push(DrawCmd::PopClip);
 
         if items.len() > vis {
             let track_h = left_r.h - 48.0;
             let thumb_h = (track_h * (vis as f32 / items.len() as f32)).max(36.0);
-            let max_f = (items.len() - vis).max(1) as f32;
-            let thumb_y = left_r.y + 24.0 + (track_h - thumb_h) * (first as f32 / max_f);
+            let thumb_frac = (scroll_row / max_f.max(1.0)).clamp(0.0, 1.0);
+            let thumb_y = left_r.y + 24.0 + (track_h - thumb_h) * thumb_frac;
             self.dl.rect(Rect::new(left_r.right() - 12.0, left_r.y + 24.0, 5.0, track_h), 2.5, self.pal.text.with_alpha(0.08));
             self.dl.rect(Rect::new(left_r.right() - 12.0, thumb_y, 5.0, thumb_h), 2.5, self.pal.accent.with_alpha(0.75));
         }
@@ -1767,7 +1968,7 @@ impl<'a> UiCtx<'a> {
         // Right: Rich Preview & Details Card (no duplicate action buttons)
         let sel = &items[sel_idx];
         let tc = self.pal.tone_color(sel.platform_tone);
-        let art_area = Rect::new(right_r.x + 24.0, right_r.y + 24.0, right_r.w - 48.0, 268.0);
+        let art_area = Rect::new(right_r.x + 24.0, right_r.y + 24.0, right_r.w - 48.0, 236.0);
         if let Some(htex) = self.tex_id(frame.hero_tex_key) {
             self.dl.image_flat(htex, art_area, 18.0, 1.0, 1.02, 0.0);
             self.dl.stroked_rect(art_area, 18.0, Color::rgba_u8(0, 0, 0, 0), self.pal.border, 1.25);
@@ -1779,9 +1980,9 @@ impl<'a> UiCtx<'a> {
                 self.pal.raised.with_alpha(0.65),
                 GradientDir::DiagonalTopLeftToBottomRight,
             );
-            let isz = 224.0;
+            let isz = 196.0;
             let ir = Rect::new(art_area.x + (art_area.w - isz) * 0.5, art_area.y + (art_area.h - isz) * 0.5, isz, isz);
-            self.draw_tile(sel, ir, 28.0, false, false);
+            self.draw_tile(sel, ir, 26.0, false, false);
         }
 
         let px = right_r.x + 32.0;
@@ -1791,24 +1992,30 @@ impl<'a> UiCtx<'a> {
         let note_s = unsafe { cstr(sel.note) };
         let err_s = unsafe { cstr(sel.error) };
 
-        self.dl.text_weighted(title, px, art_area.bottom() + 24.0, 32.0, -0.6, FontWeight::ExtraBold, self.pal.text, pw, 2, TextAlign::Left);
+        let mut cy = art_area.bottom() + 20.0;
+        self.dl.text_weighted(title, px, cy, 30.0, -0.6, FontWeight::ExtraBold, self.pal.text, pw, 2, TextAlign::Left);
+        let tlines = self.fonts.layout_lines(title, 30.0, -0.6, FontWeight::ExtraBold, pw, 2).len().max(1);
+        cy += tlines as f32 * 35.0 + 4.0;
         if !pub_s.is_empty() {
-            self.dl.text_weighted(pub_s, px, art_area.bottom() + 106.0, 17.5, 0.0, FontWeight::Medium, self.pal.text_dim, pw, 1, TextAlign::Left);
+            self.dl.text_weighted(pub_s, px, cy, 16.5, 0.0, FontWeight::Medium, self.pal.text_dim, pw, 1, TextAlign::Left);
+            cy += 26.0;
         }
-        self.draw_meta_pills(sel, px, art_area.bottom() + 146.0, right_r.right() - 32.0);
+        self.draw_meta_pills(sel, px, cy, right_r.right() - 32.0);
+        cy += 42.0;
 
-        let mut facts_top = art_area.bottom() + 196.0;
         if !err_s.is_empty() {
-            self.dl.stroked_rect(Rect::new(px, facts_top, pw, 54.0), 12.0, self.pal.error_bg, self.pal.error.with_alpha(0.45), 1.0);
-            self.dl.text_weighted(err_s, px + 16.0, facts_top + 12.0, 14.5, 0.0, FontWeight::SemiBold, self.pal.error, pw - 32.0, 2, TextAlign::Left);
-            facts_top += 66.0;
+            self.dl.stroked_rect(Rect::new(px, cy, pw, 46.0), 12.0, self.pal.error_bg, self.pal.error.with_alpha(0.45), 1.0);
+            let ey = self.fonts.center_y_in(cy, 46.0, 14.5, FontWeight::SemiBold);
+            self.dl.text_weighted(err_s, px + 16.0, ey, 14.5, 0.0, FontWeight::SemiBold, self.pal.error, pw - 32.0, 1, TextAlign::Left);
+            cy += 56.0;
         } else if !note_s.is_empty() {
-            self.dl.rect(Rect::new(px, facts_top, pw, 50.0), 12.0, self.pal.raised.with_alpha(0.70));
-            self.dl.text_weighted(note_s, px + 16.0, facts_top + 12.0, 14.5, 0.0, FontWeight::Medium, self.pal.text_dim, pw - 32.0, 2, TextAlign::Left);
-            facts_top += 62.0;
+            self.dl.rect(Rect::new(px, cy, pw, 46.0), 12.0, self.pal.raised.with_alpha(0.70));
+            let ny = self.fonts.center_y_in(cy, 46.0, 14.5, FontWeight::Medium);
+            self.dl.text_weighted(note_s, px + 16.0, ny, 14.5, 0.0, FontWeight::Medium, self.pal.text_dim, pw - 32.0, 1, TextAlign::Left);
+            cy += 56.0;
         }
-        let facts_r = Rect::new(px, facts_top, pw, (right_r.bottom() - 24.0 - facts_top).max(120.0));
-        self.draw_facts_table(facts_r, sel, 36.0);
+        let facts_r = Rect::new(px, cy, pw, (right_r.bottom() - 20.0 - cy).max(120.0));
+        self.draw_facts_table(facts_r, sel, 32.0);
     }
 
     pub fn draw_shelf(&mut self, frame: &Nx2ShelfFrame) {
@@ -1824,26 +2031,34 @@ impl<'a> UiCtx<'a> {
             0
         };
         let sel_icon_key = items.get(sel_idx).map(|it| it.tex_key).unwrap_or(0);
-        let has_backdrop = self.tex_id(frame.hero_tex_key).is_some() || self.tex_id(sel_icon_key).is_some();
-        self.pal = self.pal.with_accent(frame.accent_rgb, self.theme.light != 0, has_backdrop);
+        let has_backdrop = self.tex_id(frame.hero_tex_key).is_some()
+            || self.tex_id(sel_icon_key).is_some()
+            || (self.theme.skin.active != 0 && self.tex_id(self.theme.skin.wallpaper_tex_key).is_some());
+        self.pal = self.pal.with_accent(frame.accent_rgb, self.theme.light != 0, has_backdrop, &self.theme.skin);
         self.draw_bg_with_backdrop(frame.hero_tex_key, sel_icon_key);
 
         // 1. Top Bar: [L] Tab1 Tab2 ... [R] on left, Status pill on right ([RS] <Layout> lives only in bottom bar)
         let status_w = self.draw_top_status_pill(CANVAS_W - MARGIN_X, TOP_Y, TOP_H);
         self.draw_top_view_bar(frame, CANVAS_W - MARGIN_X - status_w - 16.0);
 
-        // 2. Dispatch active modern layout mode
-        match frame.layout_mode {
-            1 => self.draw_shelf_compact(frame, items, sel_idx),
-            2 => self.draw_shelf_docket(frame, items, sel_idx),
-            3 => self.draw_shelf_carousel(frame, items, sel_idx),
-            4 => self.draw_shelf_list(frame, items, sel_idx),
-            _ => self.draw_shelf_grid(frame, items, sel_idx),
+        // 2. Unified single-card empty state, or dispatch active modern layout mode
+        if items.is_empty() {
+            let empty_r = Rect::new(MARGIN_X, CONTENT_Y, CANVAS_W - MARGIN_X * 2.0, CONTENT_H);
+            self.draw_card(empty_r, CARD_RAD);
+            self.draw_empty_hero(frame, empty_r);
+        } else {
+            match frame.layout_mode {
+                1 => self.draw_shelf_compact(frame, items, sel_idx),
+                2 => self.draw_shelf_docket(frame, items, sel_idx),
+                3 => self.draw_shelf_carousel(frame, items, sel_idx),
+                4 => self.draw_shelf_list(frame, items, sel_idx),
+                _ => self.draw_shelf_grid(frame, items, sel_idx),
+            }
         }
 
-        // 3. Unified Bottom Control Hints Bar across all 5 views
+        // 3. Unified Bottom Control Hints Bar (context-aware when view is empty)
         let sel_is_folder = items.get(sel_idx).map(|it| it.is_folder != 0).unwrap_or(false);
-        self.draw_shelf_controls(frame, sel_is_folder);
+        self.draw_shelf_controls(frame, sel_is_folder, !items.is_empty());
     }
 
     fn draw_banner(&mut self, x: f32, y: f32, w: f32, b: &Nx2Banner) -> f32 {
@@ -1943,7 +2158,8 @@ impl<'a> UiCtx<'a> {
     fn draw_top_tabs(&mut self, cats: &[Nx2Cat], x: f32, y: f32, max_w: f32) {
         let mut tx = x;
         let h = TOP_H;
-        let (lkw, _) = self.draw_shoulder_cap(tx, y, h, "L");
+        let (lkw, lr) = self.draw_shoulder_cap(tx, y, h, "L");
+        self.push_hit_action(lr, "cat_prev");
         tx += lkw + 10.0;
 
         let r_cap_w = self.measure_shoulder_cap("R") + 10.0;
@@ -1985,6 +2201,8 @@ impl<'a> UiCtx<'a> {
                     self.dl.rect(r, h * 0.5, self.pal.accent);
                 } else {
                     self.dl.stroked_rect(r, h * 0.5, self.pal.card_soft, self.pal.border, 1.0);
+                    let act = format!("cat:{}", i);
+                    self.push_hit_action(r, &act);
                 }
                 let fg = if is_active { self.pal.accent_on } else { self.pal.text_dim };
                 let wt = if is_active { FontWeight::ExtraBold } else { FontWeight::SemiBold };
@@ -1993,13 +2211,16 @@ impl<'a> UiCtx<'a> {
                 tx += pw + 8.0;
             }
         }
-        let _ = self.draw_shoulder_cap(tx + 2.0, y, h, "R");
+        let (_, rr) = self.draw_shoulder_cap(tx + 2.0, y, h, "R");
+        self.push_hit_action(rr, "cat_next");
     }
 
     pub fn draw_two_col(&mut self, frame: &Nx2TwoColFrame) {
         if frame.is_game_sheet != 0 {
-            let has_backdrop = self.tex_id(frame.hero_tex_key).is_some() || self.tex_id(frame.header_icon_key).is_some();
-            self.pal = self.pal.with_accent(frame.accent_rgb, self.theme.light != 0, has_backdrop);
+            let has_backdrop = self.tex_id(frame.hero_tex_key).is_some()
+                || self.tex_id(frame.header_icon_key).is_some()
+                || (self.theme.skin.active != 0 && self.tex_id(self.theme.skin.wallpaper_tex_key).is_some());
+            self.pal = self.pal.with_accent(frame.accent_rgb, self.theme.light != 0, has_backdrop, &self.theme.skin);
             self.draw_bg_with_backdrop(frame.hero_tex_key, frame.header_icon_key);
         } else {
             self.draw_bg();
@@ -2041,8 +2262,10 @@ impl<'a> UiCtx<'a> {
             let left_r = Rect::new(MARGIN_X, CONTENT_Y, 456.0, CONTENT_H);
             self.draw_card(left_r, CARD_RAD);
 
-            let icon_sz = 196.0;
-            let icon_r = Rect::new(left_r.x + (left_r.w - icon_sz) * 0.5, left_r.y + 34.0, icon_sz, icon_sz);
+            let has_banners = frame.banner.tone != 0 || frame.banner2.tone != 0;
+            let icon_sz = if has_banners { 160.0 } else { 196.0 };
+            let icon_y = if has_banners { left_r.y + 24.0 } else { left_r.y + 34.0 };
+            let icon_r = Rect::new(left_r.x + (left_r.w - icon_sz) * 0.5, icon_y, icon_sz, icon_sz);
             if let Some(icon) = self.tex_id(frame.header_icon_key) {
                 self.dl.image_flat(icon, icon_r, 26.0, 1.0, 1.04, 0.0);
                 self.dl.stroked_rect(icon_r, 26.0, Color::rgba_u8(0, 0, 0, 0), self.pal.border, 1.5);
@@ -2093,10 +2316,15 @@ impl<'a> UiCtx<'a> {
                 let _ = self.draw_tag_pill(px, cy, 30.0, hm2, self.pal.raised, self.pal.text_dim);
             }
 
-            // Warnings inside left card
-            let mut by = cy + 48.0;
-            by += self.draw_banner(left_r.x + 24.0, by, left_r.w - 48.0, &frame.banner);
-            let _ = self.draw_banner(left_r.x + 24.0, by, left_r.w - 48.0, &frame.banner2);
+            // Warnings inside left card (guarded against colliding with Start Game CTA)
+            let cta_top = left_r.bottom() - 88.0;
+            let mut by = cy + 46.0;
+            if by + 44.0 <= cta_top {
+                by += self.draw_banner(left_r.x + 24.0, by, left_r.w - 48.0, &frame.banner);
+            }
+            if by + 44.0 <= cta_top {
+                let _ = self.draw_banner(left_r.x + 24.0, by, left_r.w - 48.0, &frame.banner2);
+            }
 
             // Prominent Start Game CTA at bottom of left card
             let cta_r = Rect::new(left_r.x + 24.0, left_r.bottom() - 80.0, left_r.w - 48.0, 56.0);
@@ -2267,6 +2495,511 @@ impl<'a> UiCtx<'a> {
         self.draw_hint_bar(hints);
     }
 
+    fn draw_layout_wireframe(&mut self, r: Rect, layout_mode: c_int, focused: bool) {
+        let frame_rad = (self.card_rad() * 0.42).clamp(4.0, 11.0);
+        let tile_r = (self.tile_rad(10.0) * 0.25).clamp(2.0, 6.0);
+        self.dl.stroked_rect(
+            r,
+            frame_rad,
+            self.pal.bg,
+            if focused { self.pal.accent.with_alpha(0.65) } else { self.pal.border },
+            1.25,
+        );
+        let pad = 9.0;
+        let inner = Rect::new(r.x + pad, r.y + pad, r.w - pad * 2.0, r.h - pad * 2.0);
+        let tile_bg = self.pal.raised;
+        let card_bg = self.pal.card;
+        let acc = self.pal.accent;
+
+        match layout_mode {
+            1 => {
+                // Compact: 5x3 left grid (70%) + right sidebar (30%)
+                let gw = inner.w * 0.67;
+                let cols = 5;
+                let rows = 3;
+                let g = 3.5;
+                let tw = (gw - g * (cols - 1) as f32) / cols as f32;
+                let th = (inner.h - g * (rows - 1) as f32) / rows as f32;
+                for ri in 0..rows {
+                    for ci in 0..cols {
+                        let tr = Rect::new(inner.x + ci as f32 * (tw + g), inner.y + ri as f32 * (th + g), tw, th);
+                        let is_f = ri == 0 && ci == 1;
+                        self.dl.stroked_rect(tr, tile_r, if is_f { acc.with_alpha(0.35) } else { tile_bg }, if is_f { acc } else { Color::rgba_u8(0, 0, 0, 0) }, if is_f { 1.5 } else { 0.0 });
+                    }
+                }
+                let sx = inner.x + gw + 6.0;
+                let sw = inner.right() - sx;
+                let sr = Rect::new(sx, inner.y, sw, inner.h);
+                self.dl.stroked_rect(sr, 4.0, card_bg, self.pal.border, 1.0);
+                self.dl.rect(Rect::new(sr.x + 4.0, sr.y + 4.0, sr.w - 8.0, sr.h * 0.34), 2.5, acc.with_alpha(0.32));
+                self.dl.rect(Rect::new(sr.x + 4.0, sr.y + sr.h * 0.45, sr.w * 0.72, 4.0), 2.0, self.pal.text.with_alpha(0.55));
+                self.dl.rect(Rect::new(sr.x + 4.0, sr.y + sr.h * 0.56, sr.w * 0.50, 3.0), 1.5, self.pal.text_dim.with_alpha(0.45));
+                self.dl.rect(Rect::new(sr.x + 4.0, sr.y + sr.h * 0.70, sr.w - 8.0, 2.5), 1.25, self.pal.sep);
+                self.dl.rect(Rect::new(sr.x + 4.0, sr.y + sr.h * 0.80, sr.w - 8.0, 2.5), 1.25, self.pal.sep);
+            }
+            2 => {
+                // Docket: top 5-icon row + bottom dual inspector cards
+                let g = 4.0;
+                let tw = (inner.w - g * 4.0) / 5.0;
+                let th = inner.h * 0.28;
+                for ci in 0..5 {
+                    let tr = Rect::new(inner.x + ci as f32 * (tw + g), inner.y, tw, th);
+                    let is_f = ci == 1;
+                    self.dl.stroked_rect(tr, tile_r, if is_f { acc.with_alpha(0.35) } else { tile_bg }, if is_f { acc } else { Color::rgba_u8(0, 0, 0, 0) }, if is_f { 1.5 } else { 0.0 });
+                }
+                let by = inner.y + th + 6.0;
+                let bh = inner.bottom() - by;
+                let lw = inner.w * 0.56;
+                let lr = Rect::new(inner.x, by, lw, bh);
+                let rr = Rect::new(lr.right() + 5.0, by, inner.right() - (lr.right() + 5.0), bh);
+                self.dl.stroked_rect(lr, 4.0, card_bg, self.pal.border, 1.0);
+                self.dl.rect(Rect::new(lr.x + 4.0, lr.y + 4.0, lr.w - 8.0, lr.h * 0.52), 2.5, acc.with_alpha(0.30));
+                self.dl.rect(Rect::new(lr.x + 4.0, lr.y + lr.h * 0.68, lr.w * 0.60, 4.0), 2.0, self.pal.text.with_alpha(0.55));
+                self.dl.stroked_rect(rr, 4.0, card_bg, self.pal.border, 1.0);
+                for li in 0..4 {
+                    self.dl.rect(Rect::new(rr.x + 5.0, rr.y + 7.0 + li as f32 * 8.0, rr.w - 10.0, 2.5), 1.25, if li == 0 { acc.with_alpha(0.6) } else { self.pal.sep });
+                }
+            }
+            3 => {
+                // Cover Flow: 5 scaled vertical covers + centered title bars
+                let cx = inner.x + inner.w * 0.5;
+                let cy = inner.y + inner.h * 0.40;
+                for off in [-2i32, 2, -1, 1, 0] {
+                    let ad = off.abs() as f32;
+                    let cw = 28.0 - ad * 5.0;
+                    let ch = 46.0 - ad * 9.0;
+                    let ox = off as f32 * 24.0;
+                    let cr = Rect::new(cx + ox - cw * 0.5, cy - ch * 0.5, cw, ch);
+                    let is_f = off == 0;
+                    self.dl.stroked_rect(cr, tile_r, if is_f { acc.with_alpha(0.35) } else { tile_bg }, if is_f { acc } else { self.pal.border }, if is_f { 1.75 } else { 0.8 });
+                }
+                self.dl.rect(Rect::new(cx - 28.0, inner.bottom() - 14.0, 56.0, 4.5), 2.25, self.pal.text.with_alpha(0.58));
+                self.dl.rect(Rect::new(cx - 18.0, inner.bottom() - 6.0, 36.0, 3.0), 1.5, acc.with_alpha(0.65));
+            }
+            4 => {
+                // List Detail: 5 left rows + right preview card
+                let lw = inner.w * 0.48;
+                let g = 3.5;
+                let rh = (inner.h - g * 4.0) / 5.0;
+                for ri in 0..5 {
+                    let rr = Rect::new(inner.x, inner.y + ri as f32 * (rh + g), lw, rh);
+                    let is_f = ri == 1;
+                    self.dl.stroked_rect(rr, 3.0, if is_f { card_bg } else { tile_bg }, if is_f { acc } else { Color::rgba_u8(0, 0, 0, 0) }, if is_f { 1.5 } else { 0.0 });
+                }
+                let rx = inner.x + lw + 6.0;
+                let pr = Rect::new(rx, inner.y, inner.right() - rx, inner.h);
+                self.dl.stroked_rect(pr, 4.0, card_bg, self.pal.border, 1.0);
+                self.dl.rect(Rect::new(pr.x + 5.0, pr.y + 5.0, pr.w - 10.0, pr.h * 0.40), 2.5, acc.with_alpha(0.30));
+                self.dl.rect(Rect::new(pr.x + 5.0, pr.y + pr.h * 0.56, pr.w * 0.65, 4.0), 2.0, self.pal.text.with_alpha(0.55));
+                self.dl.rect(Rect::new(pr.x + 5.0, pr.y + pr.h * 0.72, pr.w - 10.0, 2.5), 1.25, self.pal.sep);
+                self.dl.rect(Rect::new(pr.x + 5.0, pr.y + pr.h * 0.84, pr.w - 10.0, 2.5), 1.25, self.pal.sep);
+            }
+            _ => {
+                // Grid: 6x3 mini icon wall
+                let cols = 6;
+                let rows = 3;
+                let g = 4.0;
+                let tw = (inner.w - g * (cols - 1) as f32) / cols as f32;
+                let th = (inner.h - g * (rows - 1) as f32) / rows as f32;
+                for ri in 0..rows {
+                    for ci in 0..cols {
+                        let tr = Rect::new(inner.x + ci as f32 * (tw + g), inner.y + ri as f32 * (th + g), tw, th);
+                        let is_f = ri == 0 && ci == 2;
+                        self.dl.stroked_rect(tr, tile_r, if is_f { acc.with_alpha(0.35) } else { tile_bg }, if is_f { acc } else { Color::rgba_u8(0, 0, 0, 0) }, if is_f { 1.5 } else { 0.0 });
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw_appearance_preview(&mut self, stage: Rect, preview_layout: c_int) {
+        let srad = (self.card_rad() * 0.75).clamp(8.0, 20.0);
+        self.dl.gradient(stage, srad, self.pal.bg, self.pal.bg_bottom, GradientDir::Vertical);
+        let sk = &self.theme.skin;
+        let suppress = sk.active != 0 && sk.backdrop_opacity >= 0.0 && sk.backdrop_opacity <= 0.001;
+        if !suppress {
+            if sk.active != 0 {
+                if let Some(wtex) = self.tex_id(sk.wallpaper_tex_key) {
+                    let blur = if sk.backdrop_blur >= 0.0 { sk.backdrop_blur } else { 0.85 };
+                    let dim = if sk.backdrop_dim >= 0.0 { sk.backdrop_dim } else { 0.30 };
+                    let op = if sk.backdrop_opacity >= 0.0 { sk.backdrop_opacity } else { 0.55 };
+                    if blur <= 0.01 {
+                        self.dl.image_flat(wtex, stage, srad, op.clamp(0.0, 1.0), 1.0, 0.0);
+                        if dim > 0.001 {
+                            self.dl.rect(stage, srad, self.pal.bg.with_alpha(dim.clamp(0.0, 0.85)));
+                        }
+                    } else {
+                        self.dl.cmds.push(DrawCmd::BlurredBackdrop {
+                            texture: wtex,
+                            rect: stage,
+                            blur_amount: blur.clamp(0.05, 1.0),
+                            darken: dim.clamp(0.0, 0.85),
+                            opacity: op.clamp(0.0, 1.0),
+                        });
+                    }
+                } else {
+                    self.dl.gradient(stage, srad, self.pal.accent.with_alpha(0.10), Color::rgba_u8(0, 0, 0, 0), GradientDir::Vertical);
+                }
+            } else {
+                self.dl.gradient(stage, srad, self.pal.accent.with_alpha(0.10), Color::rgba_u8(0, 0, 0, 0), GradientDir::Vertical);
+            }
+        }
+        self.dl.stroked_rect(stage, srad, Color::rgba_u8(0, 0, 0, 0), self.pal.border, 1.5);
+
+        // Mini top bar
+        let pad = 20.0;
+        let top_y = stage.y + 14.0;
+        self.dl.stroked_rect(Rect::new(stage.x + pad, top_y, 24.0, 20.0), 10.0, self.pal.pill, self.pal.border, 1.0);
+        self.dl.rect(Rect::new(stage.x + pad + 30.0, top_y, 92.0, 20.0), 10.0, self.pal.accent);
+        self.dl.stroked_rect(Rect::new(stage.x + pad + 128.0, top_y, 68.0, 20.0), 10.0, self.pal.card_soft, self.pal.border, 1.0);
+        self.dl.stroked_rect(Rect::new(stage.x + pad + 202.0, top_y, 24.0, 20.0), 10.0, self.pal.pill, self.pal.border, 1.0);
+        self.dl.stroked_rect(Rect::new(stage.right() - pad - 104.0, top_y, 104.0, 20.0), 10.0, self.pal.card_soft, self.pal.border, 1.0);
+
+        // Mini content area with rich colored fake game tiles
+        let body = Rect::new(stage.x + pad, top_y + 32.0, stage.w - pad * 2.0, stage.h - 90.0);
+        let tile_colors: [Color; 6] = [
+            Color::rgb(0xE6, 0x39, 0x46),
+            Color::rgb(0x3A, 0x86, 0xFF),
+            Color::rgb(0x06, 0xD6, 0xA0),
+            Color::rgb(0xFF, 0xB7, 0x03),
+            Color::rgb(0x83, 0x38, 0xEC),
+            Color::rgb(0xFB, 0x85, 0x00),
+        ];
+        let tr = (self.tile_rad(18.0) * 0.55).clamp(3.0, 14.0);
+        let cr = (self.card_rad() * 0.60).clamp(5.0, 16.0);
+
+        match preview_layout {
+            1 => {
+                // Compact
+                let gw = body.w * 0.67;
+                let cols = 5;
+                let rows = 3;
+                let g = 10.0;
+                let tw = (gw - g * (cols - 1) as f32) / cols as f32;
+                let th = (body.h - g * (rows - 1) as f32) / rows as f32;
+                for ri in 0..rows {
+                    for ci in 0..cols {
+                        let i = ri * cols + ci;
+                        let r = Rect::new(body.x + ci as f32 * (tw + g), body.y + ri as f32 * (th + g), tw, th);
+                        self.dl.rect(r, tr, tile_colors[i % 6].with_alpha(0.78));
+                        if i == 1 {
+                            self.dl.stroked_rect(Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0), tr + 2.0, Color::rgba_u8(0, 0, 0, 0), self.pal.accent, 3.0);
+                        }
+                    }
+                }
+                let sr = Rect::new(body.x + gw + 14.0, body.y, body.right() - (body.x + gw + 14.0), body.h);
+                self.dl.stroked_rect(sr, cr, self.pal.card, self.pal.border, 1.25);
+                self.dl.rect(Rect::new(sr.x + 12.0, sr.y + 12.0, sr.w - 24.0, 108.0), tr, tile_colors[1].with_alpha(0.85));
+                self.dl.rect(Rect::new(sr.x + 14.0, sr.y + 136.0, sr.w * 0.72, 12.0), 6.0, self.pal.text.with_alpha(0.85));
+                self.dl.rect(Rect::new(sr.x + 14.0, sr.y + 158.0, sr.w * 0.48, 8.0), 4.0, self.pal.text_dim.with_alpha(0.7));
+                self.dl.rect(Rect::new(sr.x + 14.0, sr.y + 180.0, 56.0, 16.0), 8.0, self.pal.accent.with_alpha(0.28));
+                for li in 0..4 {
+                    self.dl.rect(Rect::new(sr.x + 14.0, sr.y + 220.0 + li as f32 * 22.0, sr.w - 28.0, 1.0), 0.0, self.pal.sep);
+                    self.dl.rect(Rect::new(sr.x + 14.0, sr.y + 228.0 + li as f32 * 22.0, 62.0, 6.0), 3.0, self.pal.text_dim.with_alpha(0.55));
+                }
+            }
+            2 => {
+                // Docket
+                let g = 10.0;
+                let tw = (body.w - g * 7.0) / 8.0;
+                let th = (body.h * 0.28).min(tw);
+                for ci in 0..8 {
+                    let r = Rect::new(body.x + ci as f32 * (tw + g), body.y + 4.0, tw, th);
+                    self.dl.rect(r, tr, tile_colors[ci % 6].with_alpha(0.82));
+                    if ci == 1 {
+                        self.dl.stroked_rect(Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0), tr + 2.0, Color::rgba_u8(0, 0, 0, 0), self.pal.accent, 3.0);
+                    }
+                }
+                let dy = body.y + th + 18.0;
+                let dh = body.bottom() - dy;
+                let lw = body.w * 0.56;
+                let lr = Rect::new(body.x, dy, lw, dh);
+                let rr = Rect::new(lr.right() + 12.0, dy, body.right() - (lr.right() + 12.0), dh);
+                self.dl.stroked_rect(lr, cr, self.pal.card, self.pal.border, 1.25);
+                self.dl.rect(Rect::new(lr.x + 12.0, lr.y + 12.0, lr.w - 24.0, dh * 0.52), tr, tile_colors[1].with_alpha(0.75));
+                self.dl.rect(Rect::new(lr.x + 14.0, lr.y + dh * 0.64, lr.w * 0.58, 14.0), 7.0, self.pal.text.with_alpha(0.85));
+                self.dl.rect(Rect::new(lr.x + 14.0, lr.y + dh * 0.80, 68.0, 16.0), 8.0, self.pal.accent.with_alpha(0.28));
+                self.dl.rect(Rect::new(lr.x + 90.0, lr.y + dh * 0.80, 56.0, 16.0), 8.0, self.pal.raised);
+                self.dl.stroked_rect(rr, cr, self.pal.card, self.pal.border, 1.25);
+                self.dl.rect(Rect::new(rr.x + 14.0, rr.y + 14.0, 88.0, 8.0), 4.0, self.pal.text_faint);
+                for li in 0..5 {
+                    self.dl.rect(Rect::new(rr.x + 14.0, rr.y + 38.0 + li as f32 * 26.0, rr.w - 28.0, 1.0), 0.0, self.pal.sep);
+                    self.dl.rect(Rect::new(rr.x + 14.0, rr.y + 46.0 + li as f32 * 26.0, 74.0, 7.0), 3.5, self.pal.text_dim.with_alpha(0.6));
+                    self.dl.rect(Rect::new(rr.right() - 104.0, rr.y + 46.0 + li as f32 * 26.0, 90.0, 7.0), 3.5, self.pal.text.with_alpha(0.75));
+                }
+            }
+            3 => {
+                // Cover Flow
+                let cx = body.x + body.w * 0.5;
+                let cy = body.y + body.h * 0.42;
+                for off in [-2i32, 2, -1, 1, 0] {
+                    let ad = off.abs() as f32;
+                    let cw = 136.0 - ad * 24.0;
+                    let ch = 198.0 - ad * 36.0;
+                    let ox = off as f32 * 116.0;
+                    let r = Rect::new(cx + ox - cw * 0.5, cy - ch * 0.5, cw, ch);
+                    let col = tile_colors[((off + 3) as usize) % 6];
+                    self.dl.rect(r, tr, col.with_alpha(if off == 0 { 0.94 } else { 0.55 }));
+                    if off == 0 {
+                        self.dl.stroked_rect(Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0), tr + 2.0, Color::rgba_u8(0, 0, 0, 0), self.pal.accent, 3.0);
+                    }
+                }
+                self.dl.rect(Rect::new(cx - 120.0, body.bottom() - 56.0, 240.0, 16.0), 8.0, self.pal.text.with_alpha(0.88));
+                self.dl.rect(Rect::new(cx - 68.0, body.bottom() - 32.0, 136.0, 8.0), 4.0, self.pal.text_dim.with_alpha(0.7));
+                self.dl.rect(Rect::new(cx - 86.0, body.bottom() - 16.0, 54.0, 16.0), 8.0, self.pal.accent.with_alpha(0.28));
+                self.dl.rect(Rect::new(cx - 24.0, body.bottom() - 16.0, 52.0, 16.0), 8.0, self.pal.raised);
+                self.dl.rect(Rect::new(cx + 36.0, body.bottom() - 16.0, 50.0, 16.0), 8.0, self.pal.raised);
+            }
+            4 => {
+                // List Detail
+                let lw = body.w * 0.48;
+                let lr = Rect::new(body.x, body.y, lw, body.h);
+                let rr = Rect::new(lr.right() + 14.0, body.y, body.right() - (lr.right() + 14.0), body.h);
+                self.dl.stroked_rect(lr, cr, self.pal.card, self.pal.border, 1.25);
+                self.dl.stroked_rect(rr, cr, self.pal.card, self.pal.border, 1.25);
+                let rh = (lr.h - 24.0 - 5.0 * 7.0) / 6.0;
+                for ri in 0..6 {
+                    let row = Rect::new(lr.x + 12.0, lr.y + 12.0 + ri as f32 * (rh + 7.0), lr.w - 24.0, rh);
+                    let is_f = ri == 1;
+                    self.dl.stroked_rect(row, 8.0, if is_f { self.pal.accent_soft } else { self.pal.raised.with_alpha(0.65) }, if is_f { self.pal.accent } else { Color::rgba_u8(0, 0, 0, 0) }, if is_f { 2.0 } else { 0.0 });
+                    self.dl.rect(Rect::new(row.x + 7.0, row.y + 7.0, rh - 14.0, rh - 14.0), 6.0, tile_colors[ri % 6].with_alpha(0.85));
+                    self.dl.rect(Rect::new(row.x + rh + 4.0, row.y + 12.0, row.w * 0.48, 8.0), 4.0, self.pal.text.with_alpha(0.8));
+                    self.dl.rect(Rect::new(row.x + rh + 4.0, row.y + 26.0, row.w * 0.30, 6.0), 3.0, self.pal.text_dim.with_alpha(0.6));
+                }
+                self.dl.rect(Rect::new(rr.x + 14.0, rr.y + 14.0, rr.w - 28.0, 128.0), tr, tile_colors[1].with_alpha(0.78));
+                self.dl.rect(Rect::new(rr.x + 16.0, rr.y + 158.0, rr.w * 0.62, 14.0), 7.0, self.pal.text.with_alpha(0.85));
+                self.dl.rect(Rect::new(rr.x + 16.0, rr.y + 184.0, 66.0, 16.0), 8.0, self.pal.accent.with_alpha(0.28));
+                for li in 0..4 {
+                    self.dl.rect(Rect::new(rr.x + 16.0, rr.y + 220.0 + li as f32 * 24.0, rr.w - 32.0, 1.0), 0.0, self.pal.sep);
+                    self.dl.rect(Rect::new(rr.x + 16.0, rr.y + 228.0 + li as f32 * 24.0, 68.0, 6.0), 3.0, self.pal.text_dim.with_alpha(0.55));
+                }
+            }
+            _ => {
+                // Grid
+                let cols = 6;
+                let rows = 3;
+                let g = 12.0;
+                let tw = (body.w - g * (cols - 1) as f32) / cols as f32;
+                let th = (body.h - g * (rows - 1) as f32) / rows as f32;
+                for ri in 0..rows {
+                    for ci in 0..cols {
+                        let i = ri * cols + ci;
+                        let r = Rect::new(body.x + ci as f32 * (tw + g), body.y + ri as f32 * (th + g), tw, th);
+                        self.dl.rect(r, tr, tile_colors[i % 6].with_alpha(0.82));
+                        if i == 2 {
+                            self.dl.stroked_rect(Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0), tr + 2.0, Color::rgba_u8(0, 0, 0, 0), self.pal.accent, 3.0);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Mini bottom bar
+        let bot_y = stage.bottom() - 28.0;
+        let bx = stage.x + (stage.w - 292.0) * 0.5;
+        self.dl.rect(Rect::new(bx, bot_y, 68.0, 18.0), 9.0, self.pal.accent);
+        for (i, w) in [64.0f32, 74.0, 68.0].iter().enumerate() {
+            let x = bx + 74.0 + i as f32 * 76.0;
+            self.dl.stroked_rect(Rect::new(x, bot_y, *w, 18.0), 9.0, self.pal.pill, self.pal.border, 1.0);
+        }
+    }
+
+    pub fn draw_appearance(&mut self, frame: &Nx2AppearanceFrame) {
+        self.draw_bg();
+
+        // Top Bar: [B] Back + [L] Layouts | Themes [R] + Status pill
+        let (bw, br) = self.draw_key_pill(MARGIN_X, TOP_Y, TOP_H, "B", "Back", false);
+        self.push_hit_action(br, "studio_back");
+
+        let mut tx = MARGIN_X + bw + 18.0;
+        let (lkw, lr) = self.draw_shoulder_cap(tx, TOP_Y, TOP_H, "L");
+        self.push_hit_action(lr, "studio_tab_prev");
+        tx += lkw + 10.0;
+
+        for (ti, (lbl, act)) in [("Layouts", "studio_tab_0"), ("Themes", "studio_tab_1")].iter().enumerate() {
+            let active = frame.active_tab == ti as c_int;
+            let wt = if active { FontWeight::ExtraBold } else { FontWeight::SemiBold };
+            let pw = self.fonts.measure_line(lbl, 15.0, 0.0, wt) + 34.0;
+            let tr = Rect::new(tx, TOP_Y, pw, TOP_H);
+            if active {
+                self.dl.rect(tr, TOP_H * 0.5, self.pal.accent);
+            } else {
+                self.dl.stroked_rect(tr, TOP_H * 0.5, self.pal.card_soft, self.pal.border, 1.0);
+            }
+            let ty = self.fonts.center_y_in(tr.y, tr.h, 15.0, wt);
+            self.dl.text_weighted(*lbl, tr.x, ty, 15.0, 0.0, wt, if active { self.pal.accent_on } else { self.pal.text_dim }, tr.w, 1, TextAlign::Center);
+            self.push_hit_action(tr, act);
+            tx += pw + 8.0;
+        }
+        let (_, rr) = self.draw_shoulder_cap(tx + 2.0, TOP_Y, TOP_H, "R");
+        self.push_hit_action(rr, "studio_tab_next");
+        self.draw_top_status_pill(CANVAS_W - MARGIN_X, TOP_Y, TOP_H);
+
+        // Two-Column Studio Body
+        let left_r = Rect::new(MARGIN_X, CONTENT_Y, 608.0, CONTENT_H);
+        let right_r = Rect::new(664.0, CONTENT_Y, CANVAS_W - MARGIN_X - 664.0, CONTENT_H);
+        self.draw_card(left_r, CARD_RAD);
+        self.draw_card(right_r, CARD_RAD);
+
+        let items = if frame.item_count > 0 && !frame.items.is_null() {
+            unsafe { core::slice::from_raw_parts(frame.items, frame.item_count as usize) }
+        } else {
+            &[]
+        };
+        let cur = if !items.is_empty() { (frame.cursor.max(0) as usize).min(items.len() - 1) } else { 0 };
+
+        let px = left_r.x + 20.0;
+        let pw = left_r.w - 40.0;
+        if frame.active_tab == 0 {
+            // Layout visual selector cards (all 5 fit cleanly without scrolling)
+            let card_h = 126.0;
+            let gap = 12.0;
+            let y0 = left_r.y + 37.0;
+            for (i, it) in items.iter().enumerate().take(5) {
+                let cr = Rect::new(px, y0 + i as f32 * (card_h + gap), pw, card_h);
+                let focused = i == cur;
+                if focused {
+                    self.dl.rect(cr, 16.0, self.pal.raised);
+                    self.dl.rect(cr, 16.0, self.pal.accent_soft);
+                    self.dl.stroked_rect(Rect::new(cr.x - 3.0, cr.y - 3.0, cr.w + 6.0, cr.h + 6.0), 19.0, Color::rgba_u8(0, 0, 0, 0), self.pal.accent.with_alpha(0.24), 4.0);
+                    self.dl.stroked_rect(cr, 16.0, Color::rgba_u8(0, 0, 0, 0), self.pal.accent, 2.75);
+                } else {
+                    self.dl.stroked_rect(cr, 16.0, self.pal.raised.with_alpha(0.65), self.pal.border.with_alpha(0.5), 1.0);
+                }
+                let wf = Rect::new(cr.x + 16.0, cr.y + (cr.h - 88.0) * 0.5, 144.0, 88.0);
+                self.draw_layout_wireframe(wf, it.layout_id, focused);
+                let tx = wf.right() + 20.0;
+                let tw = cr.right() - 18.0 - tx;
+                let name = unsafe { cstr(it.name) };
+                let sub = unsafe { cstr(it.sub) };
+                let badge = unsafe { cstr(it.badge) };
+                if !badge.is_empty() {
+                    let bw_p = self.fonts.measure_line(badge, 12.0, 0.3, FontWeight::ExtraBold) + 20.0;
+                    self.dl.rect(Rect::new(cr.right() - 16.0 - bw_p, cr.y + 18.0, bw_p, 24.0), 12.0, self.pal.accent_soft);
+                    let by_p = self.fonts.center_y_in(cr.y + 18.0, 24.0, 12.0, FontWeight::ExtraBold);
+                    self.dl.text_weighted(badge, cr.right() - 16.0 - bw_p, by_p, 12.0, 0.3, FontWeight::ExtraBold, self.pal.accent, bw_p, 1, TextAlign::Center);
+                    self.dl.text_weighted(name, tx, cr.y + 34.0, 21.0, -0.3, FontWeight::ExtraBold, self.pal.text, tw - bw_p - 8.0, 1, TextAlign::Left);
+                } else {
+                    self.dl.text_weighted(name, tx, cr.y + 34.0, 21.0, -0.3, FontWeight::ExtraBold, self.pal.text, tw, 1, TextAlign::Left);
+                }
+                self.dl.text_weighted(sub, tx, cr.y + 68.0, 14.5, 0.0, FontWeight::Medium, self.pal.text_dim, tw, 1, TextAlign::Left);
+                self.push_hit_row(cr, i as c_int, cur as c_int);
+            }
+        } else {
+            // Theme swatch cards (scrollable up to 7 visible)
+            let vis = 7usize;
+            let card_h = 92.0;
+            let gap = 10.0;
+            let first = if items.len() <= vis { 0 } else { cur.saturating_sub(vis / 2).min(items.len() - vis) };
+            let y0 = left_r.y + 24.0;
+            for (off, it) in items.iter().skip(first).take(vis).enumerate() {
+                let idx = first + off;
+                let cr = Rect::new(px, y0 + off as f32 * (card_h + gap), pw - if items.len() > vis { 12.0 } else { 0.0 }, card_h);
+                let focused = idx == cur;
+                if focused {
+                    self.dl.rect(cr, 15.0, self.pal.raised);
+                    self.dl.rect(cr, 15.0, self.pal.accent_soft);
+                    self.dl.stroked_rect(Rect::new(cr.x - 3.0, cr.y - 3.0, cr.w + 6.0, cr.h + 6.0), 18.0, Color::rgba_u8(0, 0, 0, 0), self.pal.accent.with_alpha(0.24), 4.0);
+                    self.dl.stroked_rect(cr, 15.0, Color::rgba_u8(0, 0, 0, 0), self.pal.accent, 2.75);
+                } else {
+                    self.dl.stroked_rect(cr, 15.0, self.pal.raised.with_alpha(0.65), self.pal.border.with_alpha(0.5), 1.0);
+                }
+
+                // 4-circle swatch palette
+                let swatches = [
+                    argb_color(it.swatch_bg).unwrap_or(self.pal.bg),
+                    argb_color(it.swatch_card).unwrap_or(self.pal.card),
+                    argb_color(it.swatch_accent).unwrap_or(self.pal.accent),
+                    argb_color(it.swatch_text).unwrap_or(self.pal.text),
+                ];
+                for (si, col) in swatches.iter().enumerate() {
+                    let sr = Rect::new(cr.x + 16.0 + si as f32 * 22.0, cr.y + (cr.h - 24.0) * 0.5, 24.0, 24.0);
+                    self.dl.stroked_rect(sr, 12.0, *col, Color::rgba_u8(0xFF, 0xFF, 0xFF, 0x3A), 1.25);
+                }
+
+                let tx = cr.x + 118.0;
+                let tw = cr.right() - 16.0 - tx;
+                let name = unsafe { cstr(it.name) };
+                let sub = unsafe { cstr(it.sub) };
+                let badge = unsafe { cstr(it.badge) };
+                if !badge.is_empty() {
+                    let is_err = badge == "ERROR";
+                    let bbg = if is_err { self.pal.error_bg } else { self.pal.accent_soft };
+                    let bfg = if is_err { self.pal.error } else { self.pal.accent };
+                    let bw_p = self.fonts.measure_line(badge, 12.0, 0.3, FontWeight::ExtraBold) + 20.0;
+                    self.dl.rect(Rect::new(cr.right() - 14.0 - bw_p, cr.y + 18.0, bw_p, 24.0), 12.0, bbg);
+                    let by_p = self.fonts.center_y_in(cr.y + 18.0, 24.0, 12.0, FontWeight::ExtraBold);
+                    self.dl.text_weighted(badge, cr.right() - 14.0 - bw_p, by_p, 12.0, 0.3, FontWeight::ExtraBold, bfg, bw_p, 1, TextAlign::Center);
+                    self.dl.text_weighted(name, tx, cr.y + 20.0, 19.0, -0.2, FontWeight::ExtraBold, self.pal.text, tw - bw_p - 8.0, 1, TextAlign::Left);
+                } else {
+                    self.dl.text_weighted(name, tx, cr.y + 20.0, 19.0, -0.2, FontWeight::ExtraBold, self.pal.text, tw, 1, TextAlign::Left);
+                }
+                self.dl.text_weighted(sub, tx, cr.y + 52.0, 13.5, 0.0, FontWeight::Medium, self.pal.text_dim, tw, 1, TextAlign::Left);
+                self.push_hit_row(cr, idx as c_int, cur as c_int);
+            }
+            if items.len() > vis {
+                let track_h = left_r.h - 48.0;
+                let thumb_h = (track_h * (vis as f32 / items.len() as f32)).max(36.0);
+                let max_f = (items.len() - vis).max(1) as f32;
+                let thumb_y = left_r.y + 24.0 + (track_h - thumb_h) * (first as f32 / max_f);
+                self.dl.rect(Rect::new(left_r.right() - 12.0, left_r.y + 24.0, 5.0, track_h), 2.5, self.pal.text.with_alpha(0.08));
+                self.dl.rect(Rect::new(left_r.right() - 12.0, thumb_y, 5.0, thumb_h), 2.5, self.pal.accent.with_alpha(0.75));
+            }
+        }
+
+        // Right Card: Live 16:9 Miniature Home Preview + Selected Details
+        let stage = Rect::new(right_r.x + 24.0, right_r.y + 24.0, right_r.w - 48.0, 428.0);
+        self.draw_appearance_preview(stage, frame.preview_layout);
+
+        if let Some(it) = items.get(cur) {
+            let rx = right_r.x + 28.0;
+            let rw = right_r.w - 56.0;
+            let name = unsafe { cstr(it.name) };
+            let desc = unsafe { cstr(it.description) };
+            let err = unsafe { cstr(it.error) };
+            let is_act = it.is_active != 0;
+
+            let pill_txt = if !err.is_empty() { "Error" } else if is_act { "Active" } else { "Press A to Apply" };
+            let pill_bg = if !err.is_empty() { self.pal.error_bg } else if is_act { self.pal.accent_soft } else { self.pal.raised };
+            let pill_fg = if !err.is_empty() { self.pal.error } else if is_act { self.pal.accent } else { self.pal.text_dim };
+            let pw_p = self.fonts.measure_line(pill_txt, 14.5, 0.2, FontWeight::ExtraBold) + 24.0;
+
+            let ny = right_r.y + 474.0;
+            self.dl.text_weighted(name, rx, ny, 28.0, -0.5, FontWeight::ExtraBold, self.pal.text, rw - pw_p - 16.0, 1, TextAlign::Left);
+            self.draw_tag_pill(right_r.right() - 28.0 - pw_p, ny + 2.0, 32.0, pill_txt, pill_bg, pill_fg);
+            if !desc.is_empty() {
+                self.dl.text_weighted(desc, rx, ny + 44.0, 16.0, 0.0, FontWeight::Medium, self.pal.text_dim, rw, 2, TextAlign::Left);
+            }
+
+            let mut sx = rx;
+            let sy = right_r.y + 586.0;
+            for ptr in [it.spec1, it.spec2, it.spec3, it.spec4] {
+                let s = unsafe { cstr(ptr) };
+                if s.is_empty() {
+                    continue;
+                }
+                let sw = self.fonts.measure_line(s, 14.5, 0.2, FontWeight::ExtraBold) + 24.0;
+                if sx + sw <= right_r.right() - 28.0 {
+                    sx += self.draw_tag_pill(sx, sy, 32.0, s, self.pal.raised, self.pal.text) + 10.0;
+                }
+            }
+
+            if !err.is_empty() {
+                let er = Rect::new(rx, right_r.bottom() - 78.0, rw, 54.0);
+                self.dl.stroked_rect(er, 12.0, self.pal.error_bg, self.pal.error.with_alpha(0.45), 1.0);
+                let ey = self.fonts.center_y_in(er.y, er.h, 14.5, FontWeight::SemiBold);
+                self.dl.text_weighted(err, er.x + 16.0, ey, 14.5, 0.0, FontWeight::SemiBold, self.pal.error, er.w - 32.0, 2, TextAlign::Left);
+            }
+        }
+
+        let hints = if frame.hint_count > 0 && !frame.hints.is_null() {
+            unsafe { core::slice::from_raw_parts(frame.hints, frame.hint_count as usize) }
+        } else {
+            &[]
+        };
+        self.draw_hint_bar(hints);
+    }
+
     pub fn draw_transfer(&mut self, frame: &Nx2TransferFrame) {
         self.draw_bg();
         let (bw, _) = self.draw_key_pill(MARGIN_X, TOP_Y, TOP_H, "B", "Back", false);
@@ -2424,7 +3157,7 @@ impl<'a> UiCtx<'a> {
             self.dl.text_weighted(&pace, wr.x + 30.0 + bar_w * 0.52, bar_y + 26.0, 15.5, 0.0, FontWeight::SemiBold, self.pal.accent, bar_w * 0.48, 1, TextAlign::Right);
         }
 
-        let log_r = Rect::new(wr.x + 30.0, wr.y + 318.0, bar_w, wr.h - 348.0);
+        let log_r = Rect::new(wr.x + 30.0, wr.y + 284.0, bar_w, wr.h - 314.0);
         self.dl.rect(log_r, 16.0, self.pal.raised.with_alpha(0.75));
         let log_count = frame.log_count.max(0) as usize;
         if log_count > 0 && !frame.log_lines.is_null() {
@@ -2554,27 +3287,6 @@ impl<'a> UiCtx<'a> {
     }
 
     pub fn draw_overlays(&mut self, ask: &Nx2Ask) {
-        let mut right_overlay_x = CANVAS_W - MARGIN_X;
-        if self.theme.show_fps != 0 {
-            let txt = format!("{} fps · 1080p Rust", (self.theme.fps + 0.5) as i32);
-            let fw = self.fonts.measure_line(&txt, 13.5, 0.0, FontWeight::SemiBold) + 22.0;
-            let fr = Rect::new(right_overlay_x - fw, 66.0, fw, 26.0);
-            self.dl.stroked_rect(fr, 13.0, self.pal.card.with_alpha(0.88), self.pal.border, 1.0);
-            let ty = self.fonts.center_y_in(fr.y, fr.h, 13.5, FontWeight::SemiBold);
-            self.dl.text_weighted(&txt, fr.x, ty, 13.5, 0.0, FontWeight::SemiBold, self.pal.accent, fr.w, 1, TextAlign::Center);
-            right_overlay_x = fr.x - 10.0;
-        }
-
-        let loading = unsafe { cstr(self.theme.loading_line) };
-        if !loading.is_empty() {
-            let lw = self.fonts.measure_line(loading, 14.0, 0.0, FontWeight::SemiBold) + 52.0;
-            let lr = Rect::new(right_overlay_x - lw, 64.0, lw, 30.0);
-            self.dl.stroked_rect(lr, 15.0, self.pal.card_soft, self.pal.border, 1.0);
-            self.draw_spinner(lr.x + 19.0, lr.y + 15.0, 7.0, self.theme.time_sec);
-            let ty = self.fonts.center_y_in(lr.y, lr.h, 14.0, FontWeight::SemiBold);
-            self.dl.text_weighted(loading, lr.x + 34.0, ty, 14.0, 0.0, FontWeight::SemiBold, self.pal.text_dim, 0.0, 1, TextAlign::Left);
-        }
-
         if ask.active != 0 {
             self.dl.rect(Rect::new(0.0, 0.0, CANVAS_W, CANVAS_H), 0.0, Color::rgba_u8(0, 0, 0, 170));
             let mw = 860.0;
@@ -2639,6 +3351,18 @@ impl<'a> UiCtx<'a> {
             self.dl.stroked_rect(nr, 20.0, bg, fg.with_alpha(0.45), 1.5);
             let ty = self.fonts.center_y_in(nr.y, nr.h, 16.0, FontWeight::SemiBold);
             self.dl.text_weighted(notice, nr.x + 22.0, ty, 16.0, 0.0, FontWeight::SemiBold, fg, nr.w - 44.0, 1, TextAlign::Center);
+        }
+
+        let loading = unsafe { cstr(self.theme.loading_line) };
+        if !loading.is_empty() {
+            let lw = (self.fonts.measure_line(loading, 14.0, 0.0, FontWeight::SemiBold) + 54.0).min(960.0);
+            let ly = if notice.is_empty() { CONTENT_Y + 8.0 } else { CONTENT_Y + 56.0 };
+            let lr = Rect::new((CANVAS_W - lw) * 0.5, ly, lw, 34.0);
+            self.dl.rect(Rect::new(lr.x, lr.y + 4.0, lr.w, lr.h), 17.0, self.pal.shadow);
+            self.dl.stroked_rect(lr, 17.0, self.pal.card, self.pal.border, 1.25);
+            self.draw_spinner(lr.x + 20.0, lr.y + 17.0, 7.0, self.theme.time_sec);
+            let ty = self.fonts.center_y_in(lr.y, lr.h, 14.0, FontWeight::SemiBold);
+            self.dl.text_weighted(loading, lr.x + 36.0, ty, 14.0, 0.0, FontWeight::SemiBold, self.pal.text_dim, lr.w - 52.0, 1, TextAlign::Left);
         }
 
         if self.theme.pointer_on != 0 {
@@ -2804,6 +3528,7 @@ mod tests {
                 sel_content: content_s.as_ptr(),
                 sel_save_info: save_s.as_ptr(),
                 sel_modified: mod_s.as_ptr(),
+                scroll_pos: 0.0,
             };
             let mut ctx = UiCtx::new(&mut dl, &mut fonts, &cache, &mut hits, &theme, SysStatus::default(), mtp);
             ctx.draw_shelf(&frame);
@@ -2896,17 +3621,18 @@ mod tests {
 
     #[test]
     fn dynamic_accent_contrast_and_blurred_backdrop() {
+        let no_skin = Nx2ThemeSkin::default();
         let dark_base = Palette::for_theme(false);
-        let default_pal = dark_base.with_accent(0, false, false);
+        let default_pal = dark_base.with_accent(0, false, false, &no_skin);
         assert_eq!(default_pal.accent, dark_base.accent);
 
         // Bright yellow accent -> dark ink foreground
-        let yellow = dark_base.with_accent(0xFFE033, false, false);
+        let yellow = dark_base.with_accent(0xFFE033, false, false, &no_skin);
         assert_eq!(yellow.accent_on, Color::rgb(0x0C, 0x12, 0x16));
 
         // Deep indigo accent on light theme -> white foreground
         let light_base = Palette::for_theme(true);
-        let indigo = light_base.with_accent(0x1E289A, true, true);
+        let indigo = light_base.with_accent(0x1E289A, true, true, &no_skin);
         assert_eq!(indigo.accent_on, Color::rgb(0xFF, 0xFF, 0xFF));
 
         // When a hero texture is cached, draw_shelf must emit DrawCmd::BlurredBackdrop
@@ -2948,6 +3674,7 @@ mod tests {
             sel_content: core::ptr::null(),
             sel_save_info: core::ptr::null(),
             sel_modified: core::ptr::null(),
+            scroll_pos: 0.0,
         };
         let mut ctx = UiCtx::new(&mut dl, &mut fonts, &cache, &mut hits, &theme, SysStatus::default(), mtp);
         ctx.draw_shelf(&frame);
@@ -3062,5 +3789,310 @@ mod tests {
         assert!(texts.contains(&"100.0 MB/s"));
         assert!(texts.iter().any(|t| t.contains("USB 3.0 SuperSpeed")));
         assert!(!texts.iter().any(|t| t.contains("1024 MB/s peak")));
+    }
+
+    #[test]
+    fn empty_list_view_uses_single_card_and_hides_item_controls() {
+        let mut dl = DrawList::default();
+        let mut fonts = FontAtlas::new();
+        let cache = TextureCache::new();
+        let mut hits = Vec::new();
+        let theme = Nx2Theme::default();
+        let mtp = Nx2MtpStatus::default();
+        let empty_title = CString::new("No games found").unwrap();
+        let empty_body = CString::new("Press + to open Transfer / USB MTP.").unwrap();
+        let frame = Nx2ShelfFrame {
+            view_names: core::ptr::null(),
+            view_count: 0,
+            active_view: 0,
+            open_group: core::ptr::null(),
+            items: core::ptr::null(),
+            item_count: 0,
+            selected_index: 0,
+            position: 0.0,
+            total_count: 0,
+            hero_tex_key: 0,
+            accent_rgb: 0,
+            grid_cols: 6,
+            grid_rows: 3,
+            dock_focus: -1,
+            layout_mode: 4,
+            zoom_mode: 0,
+            zoom_focus: 0,
+            zoom_t: 0.0,
+            empty_title: empty_title.as_ptr(),
+            empty_body: empty_body.as_ptr(),
+            hints: core::ptr::null(),
+            hint_count: 0,
+            sel_title_id: core::ptr::null(),
+            sel_format: core::ptr::null(),
+            sel_location: core::ptr::null(),
+            sel_path: core::ptr::null(),
+            sel_content: core::ptr::null(),
+            sel_save_info: core::ptr::null(),
+            sel_modified: core::ptr::null(),
+            scroll_pos: 0.0,
+        };
+        let mut ctx = UiCtx::new(&mut dl, &mut fonts, &cache, &mut hits, &theme, SysStatus::default(), mtp);
+        ctx.draw_shelf(&frame);
+
+        // Must render empty message on a single card, never the split 768px / 740px List Detail panels.
+        assert!(dl.cmds.iter().any(|c| matches!(c, DrawCmd::Text { text, .. } if text == "No games found")));
+        assert!(!dl.cmds.iter().any(|c| matches!(
+            c,
+            DrawCmd::RoundedRect { rect, .. }
+                if (rect.w - 768.0).abs() < 0.5 || (rect.w - 740.0).abs() < 0.5
+        )));
+
+        // Item-specific actions must be hidden; layout/transfer/settings remain accessible.
+        assert!(!hits.iter().any(|h| h.kind == 1 && cstr_bytes(&h.action) == "play"));
+        assert!(!hits.iter().any(|h| h.kind == 1 && cstr_bytes(&h.action) == "modern_options"));
+        assert!(!hits.iter().any(|h| h.kind == 1 && cstr_bytes(&h.action) == "modern_info"));
+        assert!(hits.iter().any(|h| h.kind == 1 && cstr_bytes(&h.action) == "modern_layout_next"));
+        assert!(hits.iter().any(|h| h.kind == 1 && cstr_bytes(&h.action) == "transfer"));
+        assert!(hits.iter().any(|h| h.kind == 1 && cstr_bytes(&h.action) == "settings"));
+    }
+
+    #[test]
+    fn custom_theme_skin_overrides_palette_radius_and_wallpaper() {
+        let mut skin = Nx2ThemeSkin::default();
+        skin.active = 1;
+        skin.dynamic_accent = 0; // locked
+        skin.bg = 0xFF171017;
+        skin.card = 0xFF221723;
+        skin.accent = 0xFFFF7EB6;
+        skin.card_radius = 28.0;
+        skin.tile_radius = 10.0;
+        skin.backdrop_opacity = 0.0; // flat theme suppresses backdrop
+
+        let base = Palette::for_theme(false).apply_skin(&skin, false);
+        // Locked accent must ignore per-game accent rgb
+        let locked = base.with_accent(0x00FF00, false, false, &skin);
+        assert_eq!(locked.accent, Color::rgb(0xFF, 0x7E, 0xB6));
+        assert_eq!(locked.bg, Color::rgb(0x17, 0x10, 0x17));
+
+        // Suppress backdrop when backdrop_opacity == 0.0
+        let mut dl = DrawList::default();
+        let mut fonts = FontAtlas::new();
+        let mut cache = TextureCache::new();
+        let hero_key = 0x1111_2222_3333_4444u64;
+        let _ = cache.allocate_slot(hero_key);
+        let mut hits = Vec::new();
+        let mut theme = Nx2Theme::default();
+        theme.skin = skin;
+        let frame = Nx2ShelfFrame {
+            view_names: core::ptr::null(),
+            view_count: 0,
+            active_view: 0,
+            open_group: core::ptr::null(),
+            items: core::ptr::null(),
+            item_count: 0,
+            selected_index: 0,
+            position: 0.0,
+            total_count: 0,
+            hero_tex_key: hero_key,
+            accent_rgb: 0x00FF00,
+            grid_cols: 6,
+            grid_rows: 3,
+            dock_focus: -1,
+            layout_mode: 0,
+            zoom_mode: 0,
+            zoom_focus: 0,
+            zoom_t: 0.0,
+            empty_title: core::ptr::null(),
+            empty_body: core::ptr::null(),
+            hints: core::ptr::null(),
+            hint_count: 0,
+            sel_title_id: core::ptr::null(),
+            sel_format: core::ptr::null(),
+            sel_location: core::ptr::null(),
+            sel_path: core::ptr::null(),
+            sel_content: core::ptr::null(),
+            sel_save_info: core::ptr::null(),
+            sel_modified: core::ptr::null(),
+            scroll_pos: 0.0,
+        };
+        let mut ctx = UiCtx::new(&mut dl, &mut fonts, &cache, &mut hits, &theme, SysStatus::default(), Nx2MtpStatus::default());
+        assert_eq!(ctx.card_rad(), 28.0);
+        assert_eq!(ctx.tile_rad(24.0), 10.0);
+        ctx.draw_shelf(&frame);
+        assert!(!dl.cmds.iter().any(|c| matches!(c, DrawCmd::BlurredBackdrop { .. })));
+        assert!(dl.cmds.iter().any(|c| matches!(c, DrawCmd::RoundedRect { radius, .. } if (*radius - 28.0).abs() < 0.01)));
+    }
+
+    #[test]
+    fn appearance_studio_renders_layouts_and_themes_with_hits() {
+        let mut dl = DrawList::default();
+        let mut fonts = FontAtlas::new();
+        let cache = TextureCache::new();
+        let mut hits = Vec::new();
+        let theme = Nx2Theme::default();
+        let mtp = Nx2MtpStatus::default();
+        let nm = CString::new("Docket").unwrap();
+        let sub = CString::new("Dock + inspector").unwrap();
+        let desc = CString::new("Dual-card layout").unwrap();
+        let badge = CString::new("ACTIVE").unwrap();
+        let sp = CString::new("8-Slot Dock").unwrap();
+        let item = Nx2AppearanceItem {
+            name: nm.as_ptr(),
+            sub: sub.as_ptr(),
+            description: desc.as_ptr(),
+            error: core::ptr::null(),
+            badge: badge.as_ptr(),
+            is_active: 1,
+            layout_id: 2,
+            swatch_bg: 0xFF111317,
+            swatch_card: 0xFF1B1E24,
+            swatch_accent: 0xFF2CE5A7,
+            swatch_text: 0xFFFFFFFF,
+            spec1: sp.as_ptr(),
+            spec2: core::ptr::null(),
+            spec3: core::ptr::null(),
+            spec4: core::ptr::null(),
+        };
+        for tab in [0, 1] {
+            let af = Nx2AppearanceFrame {
+                active_tab: tab,
+                active_layout: 2,
+                preview_layout: 2,
+                is_light: 0,
+                items: &item,
+                item_count: 1,
+                cursor: 0,
+                hints: core::ptr::null(),
+                hint_count: 0,
+            };
+            let mut ctx = UiCtx::new(&mut dl, &mut fonts, &cache, &mut hits, &theme, SysStatus::default(), mtp);
+            ctx.draw_appearance(&af);
+            assert!(hits.iter().all(|h| h.x0 >= 0.0 && h.x1 <= 1280.1 && h.y0 >= 0.0 && h.y1 <= 720.1));
+            assert!(hits.iter().any(|h| h.kind == 1 && cstr_bytes(&h.action) == "studio_back"));
+            assert!(hits.iter().any(|h| h.kind == 1 && cstr_bytes(&h.action) == "studio_tab_0"));
+            assert!(hits.iter().any(|h| h.kind == 1 && cstr_bytes(&h.action) == "studio_tab_1"));
+            assert!(hits.iter().any(|h| h.kind == 2 && h.index == 0));
+        }
+    }
+
+    #[test]
+    fn fractional_scroll_clips_cleanly_and_top_tabs_emit_hits() {
+        let mut dl = DrawList::default();
+        let mut fonts = FontAtlas::new();
+        let cache = TextureCache::new();
+        let mut hits = Vec::new();
+        let theme = Nx2Theme::default();
+        let mtp = Nx2MtpStatus::default();
+        let titles: Vec<CString> = (0..30).map(|i| CString::new(format!("Game {i}")).unwrap()).collect();
+        let items: Vec<Nx2ShelfItem> = titles
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Nx2ShelfItem {
+                title: t.as_ptr(),
+                publisher: core::ptr::null(),
+                version: core::ptr::null(),
+                size_text: core::ptr::null(),
+                badge: core::ptr::null(),
+                slot_text: core::ptr::null(),
+                note: core::ptr::null(),
+                error: core::ptr::null(),
+                launch_mode: core::ptr::null(),
+                platform_tone: 1,
+                tex_key: 0,
+                tex_w: 256,
+                tex_h: 256,
+                is_full_wrap: 0,
+                is_folder: 0,
+                folder_rgb: 0,
+                place: i as c_int,
+                slot: -1,
+            })
+            .collect();
+
+        for mode in 0..=4 {
+            let frame = Nx2ShelfFrame {
+                view_names: core::ptr::null(),
+                view_count: 0,
+                active_view: 0,
+                open_group: core::ptr::null(),
+                items: items.as_ptr(),
+                item_count: items.len() as c_int,
+                selected_index: 2,
+                position: 2.45,
+                total_count: items.len() as c_int,
+                hero_tex_key: 0,
+                accent_rgb: 0,
+                grid_cols: 6,
+                grid_rows: if mode == 1 { 4 } else { 3 },
+                dock_focus: -1,
+                layout_mode: mode,
+                zoom_mode: 0,
+                zoom_focus: 0,
+                zoom_t: 0.0,
+                empty_title: core::ptr::null(),
+                empty_body: core::ptr::null(),
+                hints: core::ptr::null(),
+                hint_count: 0,
+                sel_title_id: core::ptr::null(),
+                sel_format: core::ptr::null(),
+                sel_location: core::ptr::null(),
+                sel_path: core::ptr::null(),
+                sel_content: core::ptr::null(),
+                sel_save_info: core::ptr::null(),
+                sel_modified: core::ptr::null(),
+                scroll_pos: 1.35,
+            };
+            let mut ctx = UiCtx::new(&mut dl, &mut fonts, &cache, &mut hits, &theme, SysStatus::default(), mtp);
+            ctx.draw_shelf(&frame);
+            let pushes = dl.cmds.iter().filter(|c| matches!(c, DrawCmd::PushClip(_))).count();
+            let pops = dl.cmds.iter().filter(|c| matches!(c, DrawCmd::PopClip)).count();
+            assert_eq!(pushes, pops, "mode {mode} had unbalanced clips: {pushes} vs {pops}");
+            assert!(
+                hits.iter().all(|h| h.x0 >= 0.0 && h.x1 <= 1280.1 && h.y0 >= 0.0 && h.y1 <= 720.1),
+                "mode {mode} had out-of-bounds hit rect"
+            );
+        }
+
+        // Verify draw_two_col emits cat_prev, cat_next, and cat:1 hit actions
+        let c0 = CString::new("Views").unwrap();
+        let c1 = CString::new("Library").unwrap();
+        let cats = [
+            Nx2Cat { name: c0.as_ptr(), tag: core::ptr::null(), separator_before: 0, active: 1 },
+            Nx2Cat { name: c1.as_ptr(), tag: core::ptr::null(), separator_before: 0, active: 0 },
+        ];
+        let tf = Nx2TwoColFrame {
+            is_game_sheet: 0,
+            header_title: c0.as_ptr(),
+            header_sub: core::ptr::null(),
+            header_badge: core::ptr::null(),
+            header_platform_tone: 0,
+            header_meta1: core::ptr::null(),
+            header_meta2: core::ptr::null(),
+            header_icon_key: 0,
+            hero_tex_key: 0,
+            accent_rgb: 0,
+            header_chip_label: core::ptr::null(),
+            header_chip_value: core::ptr::null(),
+            cats: cats.as_ptr(),
+            cat_count: cats.len() as c_int,
+            on_cats: 0,
+            banner: Nx2Banner::default(),
+            banner2: Nx2Banner::default(),
+            rows: core::ptr::null(),
+            row_count: 0,
+            cursor: 0,
+            pinned_cta: Nx2Row::default(),
+            has_pinned_cta: 0,
+            pinned_focused: 0,
+            help_text: core::ptr::null(),
+            footer_lines: core::ptr::null(),
+            footer_values: core::ptr::null(),
+            footer_warn: core::ptr::null(),
+            footer_count: 0,
+            hints: core::ptr::null(),
+            hint_count: 0,
+        };
+        let mut ctx = UiCtx::new(&mut dl, &mut fonts, &cache, &mut hits, &theme, SysStatus::default(), mtp);
+        ctx.draw_two_col(&tf);
+        assert!(hits.iter().any(|h| h.kind == 1 && cstr_bytes(&h.action) == "cat_prev"));
+        assert!(hits.iter().any(|h| h.kind == 1 && cstr_bytes(&h.action) == "cat_next"));
+        assert!(hits.iter().any(|h| h.kind == 1 && cstr_bytes(&h.action) == "cat:1"));
     }
 }

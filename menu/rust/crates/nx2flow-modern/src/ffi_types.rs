@@ -43,6 +43,70 @@ impl Default for Nx2HitOut {
 }
 
 #[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct Nx2ThemeSkin {
+    /// 0 = Default (Cocoon), 1 = custom skin active
+    pub active: c_int,
+    /// 1 = extract per-game icon accent, 0 = lock to skin accent
+    pub dynamic_accent: c_int,
+    /// Colors in `0xAARRGGBB` (`0` = inherit dark/light default)
+    pub bg: u32,
+    pub bg_bottom: u32,
+    pub card: u32,
+    pub card_soft: u32,
+    pub raised: u32,
+    pub pill: u32,
+    pub border: u32,
+    pub text: u32,
+    pub text_dim: u32,
+    pub text_faint: u32,
+    pub accent: u32,
+    pub accent_on: u32,
+    pub sw2: u32,
+    pub sw1: u32,
+    pub card_radius: f32,
+    pub tile_radius: f32,
+    pub card_alpha: f32,
+    pub backdrop_blur: f32,
+    pub backdrop_dim: f32,
+    pub backdrop_opacity: f32,
+    pub wallpaper_tex_key: u64,
+    /// 1 = always prefer theme wallpaper; 0 = game hero takes priority
+    pub wallpaper_over_hero: c_int,
+}
+
+impl Default for Nx2ThemeSkin {
+    fn default() -> Self {
+        Self {
+            active: 0,
+            dynamic_accent: 1,
+            bg: 0,
+            bg_bottom: 0,
+            card: 0,
+            card_soft: 0,
+            raised: 0,
+            pill: 0,
+            border: 0,
+            text: 0,
+            text_dim: 0,
+            text_faint: 0,
+            accent: 0,
+            accent_on: 0,
+            sw2: 0,
+            sw1: 0,
+            card_radius: 0.0,
+            tile_radius: 0.0,
+            card_alpha: 0.0,
+            backdrop_blur: -1.0,
+            backdrop_dim: -1.0,
+            backdrop_opacity: -1.0,
+            wallpaper_tex_key: 0,
+            wallpaper_over_hero: 0,
+        }
+    }
+}
+
+#[repr(C)]
 #[derive(Copy, Clone)]
 pub struct Nx2Theme {
     pub light: c_int,
@@ -61,6 +125,7 @@ pub struct Nx2Theme {
     pub notice_error: c_int,
     pub busy: *const c_char,
     pub loading_line: *const c_char,
+    pub skin: Nx2ThemeSkin,
 }
 
 impl Default for Nx2Theme {
@@ -81,6 +146,7 @@ impl Default for Nx2Theme {
             notice_error: 0,
             busy: core::ptr::null(),
             loading_line: core::ptr::null(),
+            skin: Nx2ThemeSkin::default(),
         }
     }
 }
@@ -236,6 +302,7 @@ pub struct Nx2ShelfFrame {
     pub sel_content: *const c_char,
     pub sel_save_info: *const c_char,
     pub sel_modified: *const c_char,
+    pub scroll_pos: f32,
 }
 
 #[repr(C)]
@@ -341,6 +408,41 @@ pub struct Nx2ProgressFrame {
     /// < 0 draws an indeterminate rotating arc spinner
     pub fraction: f32,
     pub seconds: f32,
+    pub hints: *const Nx2Hint,
+    pub hint_count: c_int,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Nx2AppearanceItem {
+    pub name: *const c_char,
+    pub sub: *const c_char,
+    pub description: *const c_char,
+    pub error: *const c_char,
+    pub badge: *const c_char,
+    pub is_active: c_int,
+    pub layout_id: c_int,
+    pub swatch_bg: u32,
+    pub swatch_card: u32,
+    pub swatch_accent: u32,
+    pub swatch_text: u32,
+    pub spec1: *const c_char,
+    pub spec2: *const c_char,
+    pub spec3: *const c_char,
+    pub spec4: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Nx2AppearanceFrame {
+    /// 0 = Layouts, 1 = Themes
+    pub active_tab: c_int,
+    pub active_layout: c_int,
+    pub preview_layout: c_int,
+    pub is_light: c_int,
+    pub items: *const Nx2AppearanceItem,
+    pub item_count: c_int,
+    pub cursor: c_int,
     pub hints: *const Nx2Hint,
     pub hint_count: c_int,
 }

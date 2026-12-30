@@ -578,6 +578,30 @@ pub unsafe extern "C" fn nx2_modern_render_list(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn nx2_modern_render_appearance(
+    theme: *const Nx2Theme,
+    frame: *const Nx2AppearanceFrame,
+    ask: *const Nx2Ask,
+    hits_out: *mut Nx2HitOut,
+    max_hits: c_int,
+) -> c_int {
+    #[cfg(target_os = "none")]
+    {
+        if frame.is_null() {
+            return 0;
+        }
+        modern_rt::render_scene(theme, ask, hits_out, max_hits, |ctx| {
+            ctx.draw_appearance(&*frame);
+        })
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        let _ = (theme, frame, ask, hits_out, max_hits);
+        0
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn nx2_modern_render_transfer(
     theme: *const Nx2Theme,
     frame: *const Nx2TransferFrame,
