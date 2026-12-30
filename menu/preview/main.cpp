@@ -297,6 +297,10 @@ bool Games(const std::string&, const std::string&, std::vector<Title>&, std::str
     error = "not on a PC";
     return false;
 }
+bool Contents(const std::string&, const std::string&, std::vector<Held>&, std::string& error) {
+    error = "not on a PC";
+    return false;
+}
 bool Peek(const std::string&, const std::string&, ContainerFacts&, std::string& error, std::uint64_t) {
     error = "not on a PC";
     return false;

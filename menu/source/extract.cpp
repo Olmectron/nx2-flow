@@ -2273,10 +2273,8 @@ bool IsPatch(const Nca& n) {
     return false;
 }
 
-/// An NSP, or a game card's dump (XCI: its "secure" partition's NCAs, their keys in their own key area). `want`: which game,
-/// when it holds more than one (0: the largest). A game card may carry the game's update too: its program then is the update's,
-/// over the game's.
-bool OpenNsp(const std::string& path, const Keys& keys, Nsp& nsp, std::string& error, u64 want = 0) {
+/// The NCAs of an NSP, or of a game card's dump (XCI: its "secure" partition's), each with its header read.
+bool ReadNcas(const std::string& path, const Keys& keys, Nsp& nsp, std::string& error) {
     if (path == kCard) {
         {
             std::lock_guard lock{g_card_mutex};
@@ -2290,7 +2288,7 @@ bool OpenNsp(const std::string& path, const Keys& keys, Nsp& nsp, std::string& e
         auto reader = std::make_shared<Nup::Reader>(std::move(parts));
         nsp.file.source = [reader](u64 at, void* to, std::size_t n) { return reader->ReadAt(at, to, n); };
     } else {
-        nsp.file.f = std::fopen(path.c_str(), "rb");
+        nsp.file.f = std::fopen((parts.empty() ? path : parts[0].path).c_str(), "rb"); // (a folder with the one part: that part)
     }
     if (!nsp.file.f && !nsp.file.source) {
         error = "could not open file";
@@ -2298,10 +2296,14 @@ bool OpenNsp(const std::string& path, const Keys& keys, Nsp& nsp, std::string& e
     }
     std::map<std::string, Pfs0Entry> files;
     u8 magic[4] = {};
-    if (nsp.file.ReadAt(0x100, magic, 4) && std::memcmp(magic, "HEAD", 4) == 0) {
+    // (some dumps have the card's 4 KB key area first: everything is that much further on)
+    const auto head_at = [&](u64 from) { return nsp.file.ReadAt(from + 0x100, magic, 4) && std::memcmp(magic, "HEAD", 4) == 0; };
+    const bool plain = head_at(0);
+    if (plain || head_at(0x1000)) {
+        const u64 from = plain ? 0 : 0x1000;
         u8 at[8];
         std::map<std::string, Pfs0Entry> parts;
-        if (!nsp.file.ReadAt(0x130, at, 8) || !Hfs0(nsp.file, Rd64(at), parts) || !parts.count("secure") ||
+        if (!nsp.file.ReadAt(from + 0x130, at, 8) || !Hfs0(nsp.file, from + Rd64(at), parts) || !parts.count("secure") ||
             !Hfs0(nsp.file, parts["secure"].offset, files)) {
             error = "invalid XCI dump (missing \"secure\" partition)";
             return false;
@@ -2334,6 +2336,15 @@ bool OpenNsp(const std::string& path, const Keys& keys, Nsp& nsp, std::string& e
             largest = std::max(largest, e.size);
         }
         nsp.ncas.push_back(std::move(nca));
+    }
+    return true;
+}
+
+/// An NSP's or a dump's game, its keys had. `want`: which game, when it holds more than one (0: the largest). A game card may carry
+/// the game's update too: its program then is the update's, over the game's.
+bool OpenNsp(const std::string& path, const Keys& keys, Nsp& nsp, std::string& error, u64 want = 0) {
+    if (!ReadNcas(path, keys, nsp, error)) {
+        return false;
     }
     // the game: the one asked for, else the largest
     u64 game = 0, most = 0;
@@ -3146,6 +3157,69 @@ bool Games(const std::string& path, const std::string& keys_path, std::vector<Ti
         out.push_back({title, facts.title, size});
     }
     return true;
+}
+
+bool Contents(const std::string& path, const std::string& keys_path, std::vector<Held>& out, std::string& error) {
+    out.clear();
+    Keys keys;
+    if (!LoadKeys(keys_path, keys)) {
+        error = "could not read console keys: " + keys_path;
+        return false;
+    }
+    Nsp nsp;
+    if (!ReadNcas(path, keys, nsp, error)) {
+        return false;
+    }
+    const auto add = [&out](u64 title, u32 version, int kind) {
+        for (Held& h : out) {
+            if (h.title == title) {
+                h.version = std::max(h.version, version);
+                return;
+            }
+        }
+        out.push_back({title, version, kind});
+    };
+    std::string why = nsp.why;
+    for (const auto& nca : nsp.ncas) {
+        if (nca->content_type != 1) {
+            continue;
+        }
+        if (!nca->has_key) {
+            why = nca->why;
+            continue;
+        }
+        for (const Section& s : nca->sections) {
+            std::map<std::string, Pfs0Entry> in;
+            const auto read = [&](u64 at, void* to, std::size_t n) { return nca->Read(s, at, static_cast<u8*>(to), n); };
+            if (!s.has_data || !Pfs0(read, in)) {
+                continue;
+            }
+            for (const auto& [name, e] : in) {
+                // (a content meta: its title, version and kind, 0x80 a game, 0x81 an update, 0x82 add-on content)
+                u8 m[0x20];
+                if (name.size() > 5 && name.compare(name.size() - 5, 5, ".cnmt") == 0 && e.size >= sizeof m && read(e.offset, m, sizeof m) &&
+                    m[0xC] >= 0x80 && m[0xC] <= 0x82 && Rd64(m)) {
+                    add(Rd64(m), Rd32(m + 8), m[0xC] - 0x80);
+                }
+            }
+        }
+    }
+    if (out.empty()) {
+        // (no meta: a program's NCA has its game's id, an update's too; an add-on's has its own)
+        for (const auto& nca : nsp.ncas) {
+            const u64 id = nca->program_id;
+            if (nca->content_type == 0) {
+                const bool patch = IsPatch(*nca);
+                add((id & ~0xFFFull) | (patch ? 0x800 : 0), 0, patch ? 1 : 0);
+            } else if ((nca->content_type == 4 || nca->content_type == 5) && (id & 0xFFF) && (id & 0xFFF) != 0x800) {
+                add(id, 0, 2);
+            }
+        }
+    }
+    if (out.empty()) {
+        error = why.empty() ? std::string{"no game, update or add-on content in it"} : why;
+    }
+    return !out.empty();
 }
 
 bool Peek(const std::string& path, const std::string& keys_path, ContainerFacts& out, std::string& error, std::uint64_t want) {

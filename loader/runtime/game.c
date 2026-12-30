@@ -134,6 +134,7 @@ static u32 nup_lock;
 int nx2_nsp_named(const char *path);
 int nx2_nsp_build(const char *path, const char *keys_path, u8 **toc, u64 *toc_size, u32 *npackages, u64 *size);
 int nx2_folder_named(const char *path);
+const char *nx2_folder_loose(u32 package);
 int nx2_folder_build(const char *path, u8 **toc, u64 *toc_size, u32 *npackages, u64 *size);
 u32 nx2_nsp_read(u64 at, void *to, u64 size);
 
@@ -2188,10 +2189,16 @@ int nx2_game_open(const char *path) {
     }
     for (u32 k = 0; k < count; k++) {
         const Package p = nup_package(layers[k]);
-        if (p.romfs == NONE) continue;
+        const char *loose = nup.nsp ? nx2_folder_loose(layers[k]) : NULL;  // (an unpacked folder's romfs/: "sdmc:/...")
+        if (p.romfs == NONE && !loose) continue;
         roms[0].replaced = roms[0].added = 0;
-        if (lay_nup(&roms[0], p.romfs, 0, 0)) {
+        if (p.romfs != NONE && lay_nup(&roms[0], p.romfs, 0, 0)) {
             nx2_log("[game] the files of package %u couldn't be listed (no memory, or a table that doesn't hold together)\n", (u64)layers[k]);
+            return -1;
+        }
+        // (depth 1: at depth 0 it leaves out Code/, aoc/ and exefs/, which are a mod set's own; here they would be the game's files)
+        if (loose && lay_card(&roms[0], fsdevGetDeviceFileSystem("sdmc"), loose + (strncmp(loose, "sdmc:", 5) ? 0 : 5), 0, 1)) {
+            nx2_log("[game] %s couldn't be listed\n", loose);
             return -1;
         }
         nx2_log("[game] files: %u of %s (version %u)%s\n", (u64)(roms[0].replaced + roms[0].added), p.kind ? "an update" : "the game", (u64)p.version,

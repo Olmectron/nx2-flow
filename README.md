@@ -157,6 +157,10 @@ Full guides and format references are in [`docs/wiki/`](docs/wiki/Home.md):
 
 Requires `devkitPro` (`devkitA64`), `ounce-devkit` (`libounce`), and Python 3.10+. For the Switch 1: `make CONSOLE=switch1` in `menu/`, and `python tools/build_loader.py --target switch` in `loader/`. See [`menu/README.md`](menu/README.md) and [`loader/README.md`](loader/README.md) for component build steps.
 
+Every push to `main` and every pull request is built by the [Build workflow](.github/workflows/build.yml): the programs of a run, laid out as the SD card, are under **Artifacts** on the run's page.
+
+To publish a release, set `VERSION` in [`menu/Makefile`](menu/Makefile) and `kVersion` in [`menu/source/app.h`](menu/source/app.h), commit, then push the matching tag (`v0.9.3` for `0.9.3`; one with a `-`, as `v0.9.3-beta.1`, is published as a test version). The [Release workflow](.github/workflows/release.yml) refuses a tag that doesn't match.
+
 ### Contributing
 
 Pull requests and bug reports are welcome. See [`docs/help-with-an-ai.md`](docs/help-with-an-ai.md) for a step-by-step reporting and PR guide:

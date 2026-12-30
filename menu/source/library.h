@@ -66,6 +66,14 @@ struct AnimatedIcon {
     virtual void Draw(int frame, std::vector<SwitchFrontend::Ui::u32>& px, int& side) = 0;
 };
 
+/// One title that an NSP or a game card's dump holds, as its own content meta says it (not its file's name).
+struct Content {
+    enum Kind { Base, Update, Addon };
+    std::uint64_t title{};
+    std::uint32_t version{};
+    int kind{Base};
+};
+
 struct Game {
     /// One of the files the container is in.
     struct Part {
@@ -91,9 +99,13 @@ struct Game {
     std::uint64_t save_size{};    // A user's save, and its journal, as the game asks (its control data); 0 when not known.
     std::uint64_t journal_size{};
     std::string update;           // Nsp: its update's NSP beside it (a path of the card), when there is one.
-    int addons{};                 // Nsp: NSPs of its add-on content beside it (the game loader reads them).
+    int addons{};                 // Nsp: how many add-on contents it has, in its own file and in others (the game loader reads them).
+    std::vector<std::string> addon_files; // Nsp: the other files that have them (paths of the card).
+    std::vector<Content> contents;        // Nsp: what its file holds; empty when it couldn't be read (no keys): its name is gone by then.
+    long long update_number{-1};  // Nsp: the version (its meta's number) of the update it has, in its file or in `update`; -1: not known.
     bool card_dump{};             // Nsp: a game card's dump (XCI), not an NSP.
-    bool loader_folder{};         // Folder: exefs/main and romfs.bin (one file or its parts): the game loader can run it too.
+    bool loader_folder{};         // Folder: exefs/main and romfs.bin (one file or its parts) or romfs/: the game loader can run it too.
+    std::string update_folder;    // Folder: its update's, unpacked beside it (exefs/, romfs.bin or romfs/): the game loader lays it over.
     // Folder: the same game's NUP, NSP or game card's dump, also on the card (listed with it, not by itself): to be deleted
     // when the user says so, or (a NUP) run by the game loader where LayeredFS can't be used.
     std::vector<Game> dups;
@@ -174,6 +186,15 @@ bool CardTakesName(const std::string& card_path);
 
 /// A game folder read as the shelf shows it (its info.txt, else nx2-layered's direct.txt, else its program): its title id and name.
 Game FolderGame(const std::string& card_path);
+/// What reads the titles an NSP or a game card's dump holds (Extract::Contents, set by the menu; none: their names alone are gone
+/// by). `path`: as the C library takes it, or "usb:/", "net:/". `keys`: a word that changes when the console's keys do: a file
+/// that couldn't be read is tried again then, and one that could isn't read twice (kCache/contents.txt).
+using ContentReader = bool (*)(const std::string& path, std::vector<Content>& out, std::string& error);
+void SetContentReader(ContentReader read, std::string keys);
+/// The update and add-on content files (or the unpacked update's folder) that go with a game, for the game loader, which looks by itself only in the game's own folder:
+/// written to <game folder>/beside.txt, a path a line; the file is deleted when there are none.
+bool WriteBeside(const Game& game);
+
 /// The games of a folder and of the folders in it (a few levels down), by title. What was read
 /// of each container is kept in a small file under kCache, by the container's name, size and
 /// time: a library opens without reading the containers again.

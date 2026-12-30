@@ -925,8 +925,33 @@ void App::Finish() {
 static std::string FileOf(const Game& game) {
     return game.Remote() ? game.File() : OnCard(game.File());
 }
+/// A word that changes when the console's keys do (their file's size and time): what couldn't be read with other keys is tried again.
+static std::string KeysStamp() {
+    struct stat st;
+    return stat(OnCard(kKeys).c_str(), &st) == 0 ? std::to_string(st.st_size) + "." + std::to_string(static_cast<long long>(st.st_mtime)) : std::string{};
+}
+/// What NSPs and game cards' dumps hold is told by their own metas from now on, when the keys are there (library.h).
+static void ReadContainersWithKeys() {
+    if (!Exists(kKeys)) {
+        SetContentReader(nullptr, {});
+        return;
+    }
+    SetContentReader(
+        [](const std::string& path, std::vector<Content>& out, std::string& error) {
+            std::vector<Extract::Held> held;
+            if (!Extract::Contents(path, OnCard(kKeys), held, error)) {
+                return false;
+            }
+            for (const Extract::Held& h : held) {
+                out.push_back({h.title, h.version, h.kind});
+            }
+            return true;
+        },
+        KeysStamp());
+}
 static void NspFacts(std::vector<Game>& games) {
     const bool keys = Exists(kKeys);
+    const std::string stamp = KeysStamp();
     // (the NSPs a folder took as its duplicates first: they were folded into it before this, and one read as 64-bit there was
     // offered to the game loader, a 32-bit game's NSP too; 2026-12-16)
     for (Game& game : games) {
@@ -941,11 +966,12 @@ static void NspFacts(std::vector<Game>& games) {
         const std::string facts_at = std::string{kCache} + "/" + game.id + ".nspfacts";
         const std::string size = std::to_string(game.size);
         Settings facts = ReadSettings(facts_at);
-        if (Value(facts, "size") != size && keys) {
+        if ((Value(facts, "size") != size || (!Value(facts, "error").empty() && Value(facts, "keys") != stamp)) && keys) {
             Extract::ContainerFacts read;
             std::string error;
             facts.clear();
             facts["size"] = size;
+            facts["keys"] = stamp;
             if (Extract::Peek(FileOf(game), OnCard(kKeys), read, error, game.want)) {
                 facts["bits"] = std::to_string(read.bits);
                 facts["aspace"] = std::to_string(read.aspace);
@@ -979,10 +1005,14 @@ static void NspFacts(std::vector<Game>& games) {
             game.title = Value(facts, "title");
         }
         // (the version an update beside it brings, read once and kept with the rest: the base's alone said 1.0.0)
-        if (!game.update.empty() && keys && Value(facts, "update_of") != game.update) {
+        // (again when another file took its place, or, when it couldn't be read, with other keys)
+        const std::string update_of = game.update + " v" + std::to_string(game.update_number);
+        if (!game.update.empty() && keys &&
+            (Value(facts, "update_of") != update_of || (Value(facts, "update_version").empty() && Value(facts, "update_keys") != stamp))) {
             Extract::ContainerFacts read;
             std::string error;
-            facts["update_of"] = game.update;
+            facts["update_of"] = update_of;
+            facts["update_keys"] = stamp;
             facts["update_version"] = Extract::Peek(game.Remote() ? game.update : OnCard(game.update), OnCard(kKeys), read, error) ? read.version : "";
             MakeFolders(kCache);
             WriteSettings(facts_at, facts);
@@ -1001,6 +1031,7 @@ static void NspFacts(std::vector<Game>& games) {
 // listed as that many, each with its title id after a # (Game::want).
 static void CardGames(std::vector<Game>& games) {
     const bool keys = Exists(kKeys);
+    const std::string stamp = KeysStamp();
     std::vector<Game> out;
     for (Game& game : games) {
         if (game.form != Game::Form::Nsp || !game.card_dump || game.want || !game.error.empty()) {
@@ -1015,10 +1046,11 @@ static void CardGames(std::vector<Game>& games) {
         std::snprintf(name, sizeof name, "/%016llx.xcigames", static_cast<unsigned long long>(hash));
         const std::string kept_at = std::string{kCache} + name;
         Settings kept = ReadSettings(kept_at);
-        if (Value(kept, "size") != std::to_string(game.size) && keys) {
+        if ((Value(kept, "size") != std::to_string(game.size) || (!Value(kept, "error").empty() && Value(kept, "keys") != stamp)) && keys) {
             std::vector<Extract::Title> found;
             std::string error;
             kept.clear();
+            kept["keys"] = stamp;
             kept["size"] = std::to_string(game.size);
             if (Extract::Games(FileOf(game), OnCard(kKeys), found, error)) {
                 for (const Extract::Title& t : found) {
@@ -1058,9 +1090,17 @@ static void CardGames(std::vector<Game>& games) {
                 if (one.title_id != game.title_id) {
                     // (an update and DLC the library gave the dump by the one id in its name are that game's alone)
                     one.update.clear();
+                    one.update_number = -1;
+                    one.addon_files.clear();
                     one.addons = 0;
+                    for (const Content& c : one.contents) { // (its own on the card)
+                        if (c.kind == Content::Update && (c.title & ~0xFFFull) == one.title_id) {
+                            one.update_number = std::max<long long>(one.update_number, c.version);
+                        }
+                        one.addons += c.kind == Content::Addon && (c.title & ~0xFFFull) == one.title_id + 0x1000;
+                    }
                 }
-                if (!one.update.empty()) {
+                if (!one.update.empty() || one.update_number >= 0) {
                     one.note += " + Update";
                 }
                 if (one.addons) {
@@ -1078,25 +1118,33 @@ static void CardGames(std::vector<Game>& games) {
         if (game.form != Game::Form::Nsp || !game.card_dump || !game.title_id || (game.title_id & 0xFFF) != 0) {
             continue;
         }
-        const std::string had = game.update;
+        const bool had = !game.update.empty() || game.update_number >= 0;
         const int had_addons = game.addons;
         for (std::size_t k = 0; k < out.size(); ++k) {
             const Game& nsp = out[k];
-            if (taken[k] || nsp.form != Game::Form::Nsp || nsp.card_dump || (nsp.title_id & ~0xFFFull) == 0) {
+            if (taken[k] || nsp.form != Game::Form::Nsp || nsp.card_dump ||
+                std::any_of(nsp.contents.begin(), nsp.contents.end(), [](const Content& c) { return c.kind == Content::Base; })) {
                 continue;
             }
-            if (nsp.title_id == (game.title_id | 0x800)) {
-                if (NewerUpdate(game.update, nsp.path)) {
-                    game.update = nsp.path; // (the newest, of several)
+            for (const Content& c : nsp.contents) {
+                if (c.kind == Content::Update && c.title == (game.title_id | 0x800)) {
+                    const long long version = c.version == ~0u ? -1 : static_cast<long long>(c.version);
+                    if (version >= 0 && game.update_number >= 0 ? version > game.update_number
+                                                                : game.update_number < 0 && (version >= 0 || NewerUpdate(game.update, nsp.path))) {
+                        game.update = nsp.path; // (the newest, of several)
+                        game.update_number = version;
+                    }
+                    taken[k] = true;
+                } else if (c.kind == Content::Addon && (c.title & ~0xFFFull) == game.title_id + 0x1000) {
+                    game.addons++;
+                    if (game.addon_files.empty() || game.addon_files.back() != nsp.path) {
+                        game.addon_files.push_back(nsp.path);
+                    }
+                    taken[k] = true;
                 }
-                taken[k] = true;
-            } else if ((nsp.title_id & 0xFFF) != 0 && (nsp.title_id & 0xFFF) != 0x800 &&
-                       (nsp.title_id & ~0xFFFull) == game.title_id + 0x1000) {
-                game.addons++;
-                taken[k] = true;
             }
         }
-        if (had.empty() && !game.update.empty()) {
+        if (!had && (!game.update.empty() || game.update_number >= 0)) {
             game.note += " + Update";
         }
         if (game.addons != had_addons) {
@@ -1159,6 +1207,7 @@ bool App::GiveName(const Game& game, const std::string& name) {
 
 void App::Rescan() {
     const std::string keep = Selected() ? Selected()->path : std::string{};
+    ReadContainersWithKeys();
     if (source_usb || source_pc) {
         library = UsbGames(); // (its files' facts were read by the scan's thread, while it had the drive)
         GivenNames(library);
@@ -2696,6 +2745,9 @@ Request App::BuildLaunchRequest(const Game& game) const {
         if (mb >= kRoomLow && mb <= kRoomHigh) {
             room = std::to_string(mb);
         }
+    }
+    if (game.form == Game::Form::Nsp || game.form == Game::Form::Folder) {
+        WriteBeside(game); // (where its update and add-on content are: the loader looks by itself only in the game's own folder)
     }
     Request request{Request::Kind::Launch, game.path, room, {}};
     const auto where = [&] { // (how the loader reaches the PC, or reads the drive)
@@ -5430,9 +5482,10 @@ std::vector<App::Row> App::SheetRows() {
                                        "modules in /nx2-flow/compat/. LayeredFS: in place of an installed title (unpacks once), for a game that fails "
                                        "with the game loader."
                                  : game->form == Game::Form::Folder && !LoaderDup(*game)
-                                     ? "Game loader: reads exefs/ and romfs.bin where they are (a Switch game's through the Switch 2's compatibility "
-                                       "modules in /nx2-flow/compat/). LayeredFS: in place of an installed title, for a game that fails with the "
-                                       "game loader."
+                                     ? std::string{"Game loader: reads exefs/ and romfs.bin (or romfs/) where they are (a Switch game's through the Switch "
+                                                   "2's compatibility modules in /nx2-flow/compat/). LayeredFS: in place of an installed title, for a "
+                                                   "game that fails with the game loader."} +
+                                           (game->update_folder.empty() ? "" : " THROUGH LAYEREDFS ITS UPDATE'S FOLDER ISN'T USED.")
                                  : game->form == Game::Form::Folder && LoaderDup(*game)->form == Game::Form::Nsp
                                      ? "Game loader: from the game's own file beside this folder. LayeredFS: in place of an installed title, for a game "
                                        "that fails with the game loader."

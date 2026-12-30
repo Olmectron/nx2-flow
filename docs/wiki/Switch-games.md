@@ -15,15 +15,27 @@ their file as it is, with an overlay over the game and options LayeredFS can't g
 
 | Kind | How it is read |
 |---|---|
-| NSP file | In place. Its update and its DLC can be in the same file, or as other NSP files in the same folder. |
+| NSP file | In place. Its update and its DLC can be in the same file, or in other NSP files in the same folder or in other folders of the games folder (`Game/Update/`, `Game/DLC/`). |
 | XCI file (a game card's dump) | In place, with the update and DLC that are on the card, or beside it. A card with several games shows each one by itself, each with its own update and DLC (0.9.0). |
-| Unpacked folder (`exefs/` and `romfs.bin`) | In place, with the DLC in its `aoc/` folder (`aoc/<its title id>/romfs.bin`, or `aoc/0001.romfs` as Kanso unpacks it). |
-| The same files in parts, for FAT32 | On the card: `Game.nsp.001`, `Game.nsp.002`... The [companion](Companion-app.md) cuts them as it sends them. On a USB drive: [a folder of parts](Games-from-a-USB-drive.md#files-on-the-drive-080). |
+| Unpacked folder (`exefs/` and `romfs.bin`, or loose files in `romfs/`) | In place, with its unpacked update (below) and the DLC in its `aoc/` folder (`aoc/<its title id>/romfs.bin`, or `aoc/0001.romfs` as Kanso unpacks it). |
+| The same files in parts, for FAT32 | On the card: `Game.nsp.001`, `Game.nsp.002`..., or a folder `Game.nsp/` with `00`, `01`... in it. The [companion](Companion-app.md) cuts them as it sends them. On a USB drive: [a folder of parts](Games-from-a-USB-drive.md#files-on-the-drive-080). |
 
 What was tried on a console: nine games, from NSP and XCI files and from folders, over a Switch game and over a Switch 2 game, up to
 their first screens. It isn't a list of what works: most games are still to be tried.
 
 The same files work from a [USB drive](Games-from-a-USB-drive.md) and from a [PC](Games-from-a-PC.md).
+
+**An unpacked update** (`exefs/` and `romfs.bin` or `romfs/`, or only one of them) goes in a folder beside the unpacked game's, named
+`Update` or with the update's title id (it ends in `800`): `Game/game/` and `Game/update/`, or `Game/[0100...0800]/`. The two are
+shown as one game. The game loader runs the update's code and lays its files over the game's; LayeredFS uses the game's folder alone.
+Loose files are read from the SD card only, not from a USB drive or a PC.
+
+**Compressed files** (`.nsz`, `.xcz`) can't be read: they are listed with the reason. Unpack them to NSP or XCI on a computer.
+
+**Names don't matter** when `/switch/prod.keys` is there: what each NSP or XCI file is (a game, an update, DLC, and its version) is read
+from inside it, and an update goes with its game whatever it is called. Without the keys, nx2-flow goes by the ticket's id or a title
+id in the name (`[0100ABCD12345000]`). A file that can't be read says why in its details. NSZ and XCZ files aren't read: turn them into
+NSP or XCI first. A NUP file's update and DLC must be **in the same NUP**: other NUP files aren't put together with it.
 
 Nothing is unpacked, so a game takes the room of its file and nothing more.
 
@@ -91,7 +103,7 @@ It was called *Handheld boost* before 0.8.0. It is the same option, and what you
 
 ## DLC
 
-It is found by itself: in the game's file, in other files of the same folder, or in an unpacked game's `aoc/`. **Add-on content
+It is found by itself: in the game's file, in other files of the games folder, or in an unpacked game's `aoc/`. **Add-on content
 (DLC)** in the game's options turns it off, for a game that doesn't start with it.
 
 ## On a Switch 1 (nxflow)

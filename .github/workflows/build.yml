@@ -1,0 +1,97 @@
+name: Build
+
+# The programs for the console, whole: the menu and the game loader, for a Switch 2 and for a Switch 1. Each job's download is
+# laid out as the SD card: unzip it to the card's root.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+  # release.yml builds a tag with this same job.
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  console:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # devkitPro's own image: devkitA64, devkitARM (the 32-bit modules), libnx, deko3d and the portlibs (FFmpeg, dav1d).
+    container: devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Switch 2
+            console: switch2
+            menu: out/nx2-flow.nro
+            loader: out/nx2-game.nro
+            folder: nx2-flow
+          - name: Switch 1
+            console: switch1
+            menu: out/switch1/nxflow.nro
+            loader: out/switch1/nx2-game.nro
+            folder: nxflow
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHON: python3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+
+      # ounce-devkit (github.com/ouncebrew): the packages of its releases, each held to its SHA-256. To take a newer one, change
+      # its version and its sum (the release's .sha256 file).
+      - name: Install ounce-devkit
+        if: matrix.console == 'switch2'
+        run: |
+          mkdir /tmp/ounce && cd /tmp/ounce
+          get() { curl -fsSL --retry 5 --retry-all-errors -O "https://github.com/ouncebrew/$1/releases/download/$2/$3"; }
+          get libounce 20261127 libounce-20261127-1-any.pkg.tar.zst
+          get ouncevk 20261123.1 ouncevk-20261123.1-1-any.pkg.tar.zst
+          sha256sum -c - <<'SUMS'
+          5801b39badad7aa0444af3249dc43f84679c4ac61e9da9dcc9abffaad5b35d81  libounce-20261127-1-any.pkg.tar.zst
+          c2ee3f72e5d30e745eff5b82efdaeac1ffdcfd590a1cf63bac9ecc6f9507654a  ouncevk-20261123.1-1-any.pkg.tar.zst
+          SUMS
+          dkp-pacman -U --noconfirm ./*.pkg.tar.zst
+
+      - name: Build the menu
+        working-directory: menu
+        run: make -j"$(nproc)" CONSOLE=${{ matrix.console }}
+
+      - name: Build the game loader
+        working-directory: loader
+        run: python3 tools/build_loader.py --target ${{ matrix.console == 'switch1' && 'switch' || 'switch2' }}
+
+      - name: Lay the programs out as on the card
+        run: |
+          for f in menu/${{ matrix.menu }} loader/${{ matrix.loader }}; do
+            [ "$(head -c 20 "$f" | tail -c 4)" = NRO0 ] || { echo "::error::$f isn't a homebrew program"; exit 1; }
+          done
+          mkdir -p card/switch/${{ matrix.folder }} card/nx2-flow/plugins
+          cp menu/${{ matrix.menu }} loader/${{ matrix.loader }} card/switch/${{ matrix.folder }}/
+          cp docs/plugins/*.ini card/nx2-flow/plugins/
+          {
+            echo "nx2-flow $(sed -n 's/^VERSION *:= *//p' menu/Makefile): https://github.com/$GITHUB_REPOSITORY (the source of both programs),"
+            echo "a fork of https://github.com/Olmectron/nx2-flow"
+            cat menu/licenses/${{ matrix.console }}.txt
+          } > card/switch/${{ matrix.folder }}/licenses.txt
+          # (the Switch 2's alone: a Switch 1's release has none)
+          if [ ${{ matrix.console }} = switch2 ]; then cp menu/standin.nso card/nx2-flow/; fi
+          (cd card && find . -type f -exec sha256sum {} +)
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.folder }}-${{ matrix.console }}
+          path: card/
+          if-no-files-found: error

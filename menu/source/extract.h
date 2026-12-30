@@ -84,6 +84,16 @@ struct ContainerFacts {
 };
 bool Peek(const std::string& path, const std::string& keys, ContainerFacts& out, std::string& error, std::uint64_t want = 0);
 
+/// Every title an NSP or a game card's dump holds, whatever it is (a game, an update, add-on content), as its content metas say it:
+/// read with the keys at once. A container with no meta that can be read is told by its NCAs' own ids, the versions 0. False, with
+/// `error`, when nothing could be told.
+struct Held {
+    std::uint64_t title{};
+    std::uint32_t version{};
+    int kind{}; // 0 a game, 1 an update, 2 add-on content
+};
+bool Contents(const std::string& path, const std::string& keys, std::vector<Held>& out, std::string& error);
+
 Progress Look();
 /// Asks the one that runs to stop: what it made is deleted, the container stays.
 void Cancel();

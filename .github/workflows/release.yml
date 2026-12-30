@@ -1,0 +1,99 @@
+name: Release
+
+# Push a version tag (e.g. v0.9.3) and the programs of both consoles are built and published
+# as a GitHub release, so users can install them without a toolchain.
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build and publish (e.g. v0.9.3)'
+        required: true
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check tag matches source version
+    runs-on: ubuntu-latest
+    steps:
+      # A manual run must check out the tag, not main.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - run: |
+          makefile="v$(sed -n 's/^VERSION *:= *//p' menu/Makefile)"
+          menu="v$(sed -n 's/.*kVersion = "\([^"]*\)".*/\1/p' menu/source/app.h)"
+          if [ "$TAG" != "$makefile" ] || [ "$TAG" != "$menu" ]; then
+            echo "::error::Tag $TAG does not match menu/Makefile ($makefile) and menu/source/app.h ($menu)"
+            exit 1
+          fi
+
+  build:
+    needs: check
+    uses: ./.github/workflows/build.yml
+    with:
+      ref: ${{ github.event.inputs.tag || github.ref }}
+
+  release:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+
+      - name: Package
+        id: version
+        run: |
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          (cd dist/nx2-flow-switch2 && zip -qr "$GITHUB_WORKSPACE/nx2-flow-${TAG#v}.zip" .)
+          (cd dist/nxflow-switch1 && zip -qr "$GITHUB_WORKSPACE/nxflow-${TAG#v}-switch1.zip" .)
+          sha256sum ./*.zip | sed 's# \./# #' > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: nx2-flow ${{ env.TAG }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          # v1.2.3-beta.1 and the like are test versions, not the latest release.
+          prerelease: ${{ contains(env.TAG, '-') }}
+          files: |
+            nx2-flow-*.zip
+            nxflow-*-switch1.zip
+            SHA256SUMS
+          body: |
+            ${{ contains(env.TAG, '-') && '**Test version.** It may have problems that the latest release does not.' || '' }}
+
+            A fork of [Olmectron/nx2-flow](https://github.com/Olmectron/nx2-flow) that finds and reads more games:
+
+            - NSP and XCI files are told by what they hold (with `/switch/prod.keys`), not by their names.
+            - A game's update and DLC can be in other folders of the games folder, as `Game/Update/`.
+            - An unpacked game and its unpacked update are one game, also with loose files in `romfs/`.
+            - Files in parts, or a stray file named `1`, no longer hide a folder's games.
+
+            ## Install
+
+            **Switch 2:** extract `nx2-flow-${{ steps.version.outputs.version }}.zip` to the root of the SD card.
+
+            **Switch 1 (Atmosphère):** extract `nxflow-${{ steps.version.outputs.version }}-switch1.zip` to the root of the SD card.
+
+            Merge the folders and replace the files: the menu and the game loader go together, and an older
+            loader doesn't load updates and DLC in other folders. Saves and settings are kept.
+
+            Not supported: `.nsz` and `.xcz` files, and an update or DLC in a NUP file of its own.
+
+            Verify your download against `SHA256SUMS`.

@@ -21,7 +21,8 @@ On a Switch 1 the menu is called nxflow, and both programs go in `/switch/nxflow
                                    console only
 /nx2-flow/covers/<ID>.jpg|png      a game's front cover;  covers/full/<ID>.jpg|png  the whole wrap
 /nx2-flow/covers/ids.txt           lines of <title id>=<GameTDB code>: which code a game's cover is filed under
-/nx2-flow/cache/                   the menu's own: what it read of each NUP file (library.txt) and the games' icons
+/nx2-flow/cache/                   the menu's own: what it read of each NUP file (library.txt), what each NSP and XCI file holds
+                                   (contents.txt) and the games' icons
 /nx2-flow/transfer.log             the menu's own: the figures of every large file received from a computer
 /nx2-flow/<title id>/              one game's folder, named by its title id (16 hex digits, lower case):
     save/                            its saved data: the slot named "default"
@@ -33,6 +34,8 @@ On a Switch 1 the menu is called nxflow, and both programs go in `/switch/nxflow
     exefs_patches/                   (also copied to sdmc:/kaihen/exefs_patches/nx2-flow/ while it runs through LayeredFS)
     cache/<index>/                   its "cache storage", what a game keeps that it can make again: one folder for each
                                      index (four hex digits), apart from the saved data and the same for every slot
+    beside.txt                       the files of its update and DLC, a path a line: written by the menu as it starts an NSP, an
+                                     XCI or an unpacked game (its unpacked update's folder) with the game loader, which looks by itself only in the game's own folder
     log.txt  log.prev.txt  crash.txt the loader's log of the last run, of the one before, and a run that ended badly
     mods/                            files laid over the game's own (the default set)
       exefs/                         (game loader) a mod's code modules, NSO files named as the game's (main, subsdk0..9,
@@ -253,7 +256,10 @@ Game.part1.nup  Game.001.nup         the number before the ending
 - `argv[1]` for a game in parts is its first part (`sdmc:/nx2-flow/games/Game.nup.001`) or, for nameless parts, the folder.
   The loader finds the rest beside it.
 - The menu looks into the folders of the games folder: a folder that holds one game's parts and no other game's file is that
-  game; any other folder's files are listed as the games they are.
+  game; any other folder's files are listed as the games they are. What only looks like parts (its first isn't a NUP) hides nothing
+  else in its folder.
+- An NSP or XCI file may be in parts too: `Game.nsp.001`, `Game.nsp.part1`, or nameless parts in a folder whose name ends `.nsp` or
+  `.xci`.
 - A folder that the console itself takes for one file (the archive attribute set, as its own tools make them for a file of
   4 GB on such a card) is opened as that file: it needs none of this.
 
