@@ -1186,6 +1186,7 @@ void nx2_start(u32 main_thread) {
     // what a module asks rtld for by name at run time (nn::ro::LookupSymbol, lazy binding)
     u64 (**look)(const char *) = nx2_symbol("_ZN2nn2ro6detail34g_pLookupGlobalAutoFunctionPointerE");
     if (look) *look = lookup;
+    nx2_override_ready();
     // A newer SDK starts itself: rtld only calls nn::init::Start, which does the steps below in its own order and, between them,
     // nninitInitializeSdkModule (nn::oe, nn::fs and others made ready: without it the game's first nn::oe call faulted; log,
     // 2026-11-22).

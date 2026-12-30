@@ -2680,6 +2680,27 @@ static u64 swap_interval_watched(void *layer, int interval) {
 }
 
 // (gl2.c asks, for a game whose graphics are its own SDK's)
+// <folder>/nogpu and <folder>/nvnnative, read once and on the loader's own side (nx2_override_ready): a module loaded as the game
+// runs has its imports bound on a thread of the game's, where the C library's fopen ends the program (345-0012; a game whose main is
+// a stub, and whose module asks for nvnBootstrapLoader, ended so. Log, 2026-12-30.)
+static int nvn_native;
+void nx2_nvn_files(void) {
+    static int read;
+    if (read) return;
+    read = 1;
+    FILE *f = fopen(NX2_F("nogpu"), "rb");
+    // (the file says which: "submit", "present", or anything else for both)
+    if (f) {
+        char what[16] = {0};
+        fread(what, 1, sizeof what - 1, f);
+        fclose(f);
+        nogpu = !strncmp(what, "submit", 6) ? 1 : !strncmp(what, "present", 7) ? 2 : 3;
+    }
+    f = fopen(NX2_F("nvnnative"), "rb");
+    nvn_native = f != NULL;
+    if (f) fclose(f);
+}
+
 void *nx2_nvn_watch(const char *name) {
 #define WATCH(sym, real, mine)                         \
     if (nx2_overlay && !strcmp(name, sym)) {           \
@@ -2724,24 +2745,14 @@ void *nx2_nvn_watch(const char *name) {
         return real_wait_event ? (void *)wait_event_watched : NULL;
     }
     if (strcmp(name, "nvnBootstrapLoader")) return NULL;
-    nogpu = 0;
-    FILE *f = fopen(NX2_F("nogpu"), "rb");
-    // (the file says which: "submit", "present", or anything else for both)
-    if (f) {
-        char what[16] = {0};
-        fread(what, 1, sizeof what - 1, f);
-        fclose(f);
-        nogpu = !strncmp(what, "submit", 6) ? 1 : !strncmp(what, "present", 7) ? 2 : 3;
-    }
+    nx2_nvn_files();
     // (<folder>/nvnnative: the game's driver as its SDK has it, with nothing of this in between. The watching stays the rule: the
     // log's pictures a second, its longest wait between two and the memory for graphics in use come from it, and so does what
     // a report of a game that ended says of its last call. For a game that the watching itself is in the way of; pull request
     // 17, by ptichalouf, after nx2-relink's pull request 27 by cosminneamtiu, which made the native way the rule.)
     if (!nogpu && !nx2_nvnlock) {
-        f = fopen(NX2_F("nvnnative"), "rb");
-        if (f) {
+        if (nvn_native) {
             static int said;
-            fclose(f);
             if (!said++) nx2_log("[nvn] <folder>/nvnnative: the game's driver is not watched, and the log has no line of how fast the game runs\n");
             return NULL;
         }

@@ -99,8 +99,12 @@ jobs:
             Not supported: `.nsz` and `.xcz` files, an update or DLC in a NUP file of its own, and an unpacked
             game with its update or DLC in an NSP.
 
-            Not tried on a console yet. A NUP of Super Mario Bros. Wonder crashed at launch in 0.9.2: the change
-            for NUP files above may fix it. If it still ends at once, put an empty file named `debug` in
-            `/nx2-flow/010015100b514000/`, start it again and report the `crash.txt` made there.
+            - A game that loads its own modules as it runs no longer ends as the first of them is loaded.
+            - A collection's update (several programs in one title) is taken for the same program as the game's. One prepared or
+              unpacked before is to be deleted and prepared again. Only its largest program is started, not its own menu.
+
+            These two are not tried on a console yet. Known: a NUP of Super Mario Bros. Wonder still ends at its start. Turn on
+            **Detailed log** in its options (Troubleshooting), start it again and report the `crash.txt` in
+            `/nx2-flow/010015100b514000/`.
 
             Verify your download against `SHA256SUMS`.

@@ -2342,7 +2342,9 @@ bool ReadNcas(const std::string& path, const Keys& keys, Nsp& nsp, std::string& 
 
 /// An NSP's or a dump's game, its keys had. `want`: which game, when it holds more than one (0: the largest). A game card may carry
 /// the game's update too: its program then is the update's, over the game's.
-bool OpenNsp(const std::string& path, const Keys& keys, Nsp& nsp, std::string& error, u64 want = 0) {
+/// of_program: of a title of several programs (a collection's games, ids ...000, ...001 and on), the one to take, for an update to be
+/// of the same program as the game's: another one's patch over its files is nonsense. The largest when it has none of that id.
+bool OpenNsp(const std::string& path, const Keys& keys, Nsp& nsp, std::string& error, u64 want = 0, u64 of_program = 0) {
     if (!ReadNcas(path, keys, nsp, error)) {
         return false;
     }
@@ -2356,17 +2358,31 @@ bool OpenNsp(const std::string& path, const Keys& keys, Nsp& nsp, std::string& e
     }
     Nca* base = nullptr;
     Nca* patch = nullptr;
+    const auto larger = [](const Nca* which, const Nca& nca, u64 program) {
+        if (!which) {
+            return true;
+        }
+        if (program && which->program_id != nca.program_id && (which->program_id == program || nca.program_id == program)) {
+            return nca.program_id == program;
+        }
+        return nca.size > which->size;
+    };
     for (const auto& nca : nsp.ncas) {
         if ((nca->program_id & ~0xFFFull) != game) {
             continue;
         }
         if (nca->content_type == 0) {
-            Nca*& which = IsPatch(*nca) ? patch : base;
-            if (!which || nca->size > which->size) {
-                which = nca.get();
+            if (!IsPatch(*nca) && larger(base, *nca, of_program)) {
+                base = nca.get();
             }
         } else if (nca->content_type == 2 && (!nsp.control || (nca->program_id & 0x800))) {
             nsp.control = nca.get(); // (an update's control data, when the card has it: its name and version are the newer)
+        }
+    }
+    for (const auto& nca : nsp.ncas) {
+        if ((nca->program_id & ~0xFFFull) == game && nca->content_type == 0 && IsPatch(*nca) &&
+            larger(patch, *nca, base ? base->program_id : of_program)) {
+            patch = nca.get();
         }
     }
     if (patch && base) {
@@ -2781,7 +2797,7 @@ void RunNsp(std::string path, std::string update_path, std::string keys_path, st
         // the game as its update leaves it: the update's program (an update brings all of it), and the game's RomFS with the
         // update's patch over it
         Stage("Reading update...");
-        ok = OpenNsp(update_path, keys, update, error, program->program_id);
+        ok = OpenNsp(update_path, keys, update, error, program->program_id, program->program_id);
         if (!ok) {
             error = "update NSP: " + error;
         } else {

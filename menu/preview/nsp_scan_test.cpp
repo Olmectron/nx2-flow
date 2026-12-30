@@ -3,8 +3,12 @@
 // (source/extract.cpp's Contents) on a pretend card of tools/make_nsp_card.py's. `make nspscantest` builds it all and runs it.
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "extract.h"
@@ -55,6 +59,7 @@ const Want kWanted[] = {
     {"Stray/S.nsp", "0100000000070000", "S", "", 0, 1, true, -1},
     {"Mod/M.nsp", "0100000000080000", "M", "", 0, 1, true, -1},
     {"Card/dump.xci", "0100000000090000", "dump", "Card/u.nsp", 0, 1, true, 65536},
+    {"Collection/G.nsp", "01000000001b0000", "G", "Collection/U.nsp", 0, 1, true, 65536},
     {"Alone/u.nsp", "01000000000a0800", "u", "", 0, 1, false, -1},
     {"Alone/a.nsp", "01000000000a1001", "a", "", 0, 1, false, -1},
     {"Unpacked (01000000000B0000)", "01000000000b0000", "Unpacked", "", 0, 0, true, -1},
@@ -133,6 +138,23 @@ int main(int argc, char** argv) {
     }
     Check(Flow::NewerUpdate("/a/G v65536.nsp", "/a/G v131072.nsp") && !Flow::NewerUpdate("/a/G [v131072].nsp", "/a/G [v65536].nsp"),
           "versions in names are numbers");
+    // A collection unpacked with its update: the update's program of the same number as the game's largest, not the update's largest
+    {
+        const std::string at = Flow::OnCard(std::string{Flow::kDefaultGames} + "/Collection/");
+        const std::string into = Flow::OnCard("/collection");
+        std::string error;
+        Check(Extract::StartNsp(at + "G.nsp", at + "U.nsp", g_keys, into, 0, error), "a collection is unpacked: " + error);
+        while (!Extract::Look().finished) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        Check(Extract::Look().error.empty(), "a collection is unpacked: " + Extract::Look().error);
+        Extract::Clear();
+        std::ifstream info{into + "/info.txt"};
+        const std::string text{std::istreambuf_iterator<char>{info}, {}};
+        Check(text.find("title_id=01000000001b0003") != std::string::npos, "a collection's update is of the game's program: " + text);
+        std::ifstream main{into + "/exefs/main", std::ios::binary | std::ios::ate};
+        Check(main && main.tellg() == 0x1000, "a collection's code is its update's");
+    }
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;
 }

@@ -154,6 +154,7 @@ void *nx2_peek_override(const char *name);
 void *nx2_swkbd_override(const char *name);
 
 // gl2.c (Switch 2): the game's imports that go to the host's OpenGL, or nowhere, in place of the SDK's graphics driver
+void nx2_override_ready(void);  // the files nx2_override goes by, read: before the game's threads ask it for a name (loader.c, lookup)
 void *nx2_override(const char *name);  // what an import of this name is bound to, or null: the modules' own
 void *nx2_audio_override(const char *name);  // audio2.c: the same for the game's sound
 void *nx2_nvn_override(const char *name);    // nvn2.c: the same for a game that draws with NVN
