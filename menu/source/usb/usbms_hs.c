@@ -14,6 +14,7 @@
  *            descriptor, +0x33 speed, +0x36 30 x {present, endpoint
  *            descriptor})
  *   client 2 AcquireInterface(u32 id): out an interface object
+ *   iface  1 control completion event; 2 submit control; 3 report; 10 cancel
  *   iface  4 OpenEndpoint({u8 address, 3 pad, u32 max URBs}): an endpoint
  *   ep     0 BindBuffer({u32 data size, u32 report size, u64 data}) with a
  *            copy of a transfer memory over the report page. Once per
@@ -154,6 +155,7 @@ static bool parse_profile(HsDrive* d) {
     d->pid = rd16(p + 0x18 + 10);
     d->speed = p[0x33];
     const u8* itf = p + 0x2a;
+    d->interface_number = itf[2];
     if (itf[5] != 0x08 || itf[6] != 0x06 || itf[7] != 0x50) return false;
     for (int i = 0; i < 30; i++) {
         const u8* e = p + 0x36 + 8 * i;
@@ -314,6 +316,92 @@ int hs_attach(u32 in_data, HsDrive* drive) {
         return -1;
     }
     return 0;
+}
+
+/* Control transport as documented by the Switch 2 usb:hs implementation
+ * (also used by DrasticDS_nx's switch2/usb_hs2.c). Only GET MAX LUN is
+ * needed here, and only when LUN 0 reports an empty slot. */
+typedef struct {
+    u32 id;
+    Result result;
+    u64 address, transferred;
+} CtrlReport;
+_Static_assert(sizeof(CtrlReport) == 0x18, "usb:hs control report");
+
+static bool ctrl_report(Handle event, CtrlReport* out, u64 timeout) {
+    const u64 start = armGetSystemTick();
+    for (;;) {
+        svcResetSignal(event);
+        Result rc = serviceDispatchOut(&g_iface, 3, *out);
+        if (rc != 0x57d25) return R_SUCCEEDED(rc);
+        u64 elapsed = armTicksToNs(armGetSystemTick() - start);
+        if (elapsed >= timeout) return false;
+        u64 left = timeout - elapsed;
+        svcWaitSynchronizationSingle(event, left < 100000000ull ? left : 100000000ull);
+    }
+}
+
+int hs_max_lun(u8 interface_number, u8* max_lun) {
+    if (!g_attached || g_broken || !max_lun) return -1;
+    *max_lun = 0;
+    Result rc = serviceDispatch(&g_iface, 1);
+    if (R_FAILED(rc)) return -1;
+    Handle event = reply_handle();
+    if (event == INVALID_HANDLE) return -1;
+
+    int result = -1;
+    u8* page = aligned_alloc(HS_PAGE, HS_PAGE);
+    if (!page) goto done;
+    /* This request maps a full heap page, not just the one byte reply. */
+    MemoryInfo mi = {0};
+    u32 pi = 0;
+    if (R_FAILED(svcQueryMemory(&mi, &pi, (u64)(uintptr_t)page)) ||
+        mi.type != MemType_Heap || mi.perm != Perm_Rw || mi.attr ||
+        mi.addr + mi.size < (u64)(uintptr_t)page + HS_PAGE) {
+        hs_logf("usb:hs GET MAX LUN: unsuitable control buffer");
+        goto done;
+    }
+    memset(page, 0, HS_PAGE);
+    armDCacheFlush(page, HS_PAGE);
+    const struct {
+        u8 type, request;
+        u16 value, index, length;
+        u64 address, zero;
+    } in = {0xa1, 0xfe, 0, interface_number, 1, (u64)(uintptr_t)page, 0};
+    _Static_assert(sizeof(in) == 0x18, "usb:hs control request");
+    svcResetSignal(event);
+    rc = serviceDispatchIn(&g_iface, 2, in);
+    if (R_FAILED(rc)) {
+        hs_logf("usb:hs GET MAX LUN submit rc=0x%x", rc);
+        goto done;
+    }
+    CtrlReport report = {0};
+    if (!ctrl_report(event, &report, 3000000000ull)) {
+        serviceDispatch(&g_iface, 10);
+        if (!ctrl_report(event, &report, WAIT_CANCEL_NS)) {
+            /* An unacknowledged cancellation may still reference this page. */
+            page = NULL;
+            g_broken = true;
+        }
+        hs_logf("usb:hs GET MAX LUN timed out");
+        goto done;
+    }
+    if (R_FAILED(report.result) || report.transferred != 1) {
+        hs_logf("usb:hs GET MAX LUN unavailable rc=0x%x size=%llu",
+                report.result, (unsigned long long)report.transferred);
+        goto done;   /* A single-LUN device is allowed to stall GET MAX LUN. */
+    }
+    armDCacheFlush(page, HS_PAGE);
+    if (page[0] <= 15) {
+        *max_lun = page[0];
+        result = 0;
+    } else {
+        hs_logf("usb:hs GET MAX LUN invalid reply %u", page[0]);
+    }
+done:
+    free(page);
+    svcCloseHandle(event);
+    return result;
 }
 
 int hs_send(const void* data, u32 size) {

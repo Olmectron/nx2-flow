@@ -13,7 +13,7 @@
 typedef struct {
     u32 id;
     u16 vid, pid;
-    u8 speed;
+    u8 speed, interface_number;
     u8 in_addr, out_addr;
     u16 in_mps, out_mps;
 } HsDrive;
@@ -26,6 +26,8 @@ int hs_open(UsbmsOpenService open_service, u32 wait_ms);
 /* Takes the offered drive's interface (-2: none is offered); the IN buffer holds in_data bytes of
  * data then a page for the CSW. */
 int hs_attach(u32 in_data, HsDrive* drive);
+/* BOT GET MAX LUN (0..15); -1 if unsupported or unsuccessful. */
+int hs_max_lun(u8 interface_number, u8* max_lun);
 /* Sends size bytes (at most a page) on the OUT endpoint. */
 int hs_send(const void* data, u32 size);
 /* Receives urbs URBs of urb_size bytes into the IN buffer from offset 0;

@@ -43,6 +43,7 @@ static UsbmsInfo g_info;
 static char g_error[160];
 static u32 g_bound_data;    /* the IN data bytes bound at attach */
 static u32 g_tag = 1;
+static u8 g_lun;            /* all commands, including reads, use the selected LUN */
 static bool g_ready, g_mounted;
 static FATFS g_fs;
 static u8* g_sec_cache;
@@ -76,7 +77,7 @@ static int command_part(const u8* cdb, u8 cdb_len, u32 len, u32 skip, u32 take, 
     memcpy(cbw + 4, &tag, 4);
     memcpy(cbw + 8, &len, 4);
     cbw[12] = len ? 0x80 : 0;   /* data in, or none: this library never sends data */
-    cbw[13] = 0;
+    cbw[13] = g_lun;
     cbw[14] = cdb_len;
     memcpy(cbw + 15, cdb, cdb_len);
     if (hs_send(cbw, sizeof(cbw))) return -1;
@@ -104,12 +105,38 @@ static int command(const u8* cdb, u8 cdb_len, u32 len, void* out) {
     return command_part(cdb, cdb_len, len, 0, len, out);
 }
 
-static int request_sense(void) {
+static int request_sense(bool* empty) {
     const u8 cdb[6] = {0x03, 0, 0, 0, 18, 0};
-    u8 sense[18];
+    u8 sense[18] = {0};
+    if (empty) *empty = false;
     const int rc = command(cdb, 6, 18, sense);
-    if (rc == 0) hs_logf("usbms: sense key=%x asc=%02x ascq=%02x", sense[2] & 15, sense[12], sense[13]);
+    if (rc == 0) {
+        const u8 format = sense[0] & 0x7f;
+        const bool descriptor = format == 0x72 || format == 0x73;
+        const u8 key = sense[descriptor ? 1 : 2] & 15;
+        const u8 asc = sense[descriptor ? 2 : 12];
+        const u8 ascq = sense[descriptor ? 3 : 13];
+        if (empty) *empty = key == 2 && asc == 0x3a;
+        hs_logf("usbms: lun=%u sense key=%x asc=%02x ascq=%02x", g_lun, key, asc, ascq);
+    }
     return rc;
+}
+
+/* A failed command is distinct from a transport failure; don't send more
+ * commands to a broken transport. Try an empty slot only as long as needed. */
+enum { LUN_READY = 0, LUN_EMPTY = 1, LUN_NOT_READY = 2, LUN_TRANSPORT = -1 };
+static int wait_lun(bool skip_empty) {
+    const u8 cdb[6] = {0};
+    bool empty = false;
+    for (int i = 0; i < 20; i++) {
+        const int rc = command(cdb, 6, 0, NULL);
+        if (rc == 0) return LUN_READY;
+        if (rc < 0) return LUN_TRANSPORT;
+        if (request_sense(&empty) < 0) return LUN_TRANSPORT;
+        if (empty && skip_empty) return LUN_EMPTY;
+        if (i < 19) svcSleepThread(250000000ull);
+    }
+    return empty ? LUN_EMPTY : LUN_NOT_READY;
 }
 
 /* take bytes into out, from skip bytes after block lba's start: blocks that
@@ -152,7 +179,7 @@ static int read_bytes(u32 lba, u32 skip, u32 take, u8* out) {
         cdb[7] = (u8)(n >> 8), cdb[8] = (u8)n;
         int rc = command_part(cdb, 10, bytes, skip, part, out);
         if (rc == 1) {   /* once more after the drive said why */
-            request_sense();
+            request_sense(NULL);
             rc = command_part(cdb, 10, bytes, skip, part, out);
         }
         if (rc) {
@@ -269,6 +296,8 @@ int usbms_attach(u32 urb_size, u32 urbs) {
     int result = -1;
     HsDrive d;
     memset(&g_info, 0, sizeof(g_info));
+    g_lun = 0;
+    g_ready = false;
     sec_cache_invalidate();
     g_bound_data = urb_size * urbs;
     const int hs = hs_attach(g_bound_data, &d);
@@ -289,18 +318,37 @@ int usbms_attach(u32 urb_size, u32 urbs) {
     }
     memcpy(g_info.vendor, inquiry + 8, 8);
     memcpy(g_info.product, inquiry + 16, 16);
-    /* A drive may need a moment after power-up. */
-    const u8 cdb_ready[6] = {0x00, 0, 0, 0, 0, 0};
-    int ready = -1;
-    for (int i = 0; i < 20 && ready != 0; i++) {
-        ready = command(cdb_ready, 6, 0, NULL);
-        if (ready < 0) break;
-        if (ready) request_sense(), svcSleepThread(250000000ull);
+    /* Preserve the existing single-LUN path and power-up grace period.
+     * Query other units only when the initially selected unit has no media. */
+    int ready = wait_lun(false);
+    if (ready == LUN_EMPTY) {
+        u8 max_lun = 0;
+        if (hs_max_lun(d.interface_number, &max_lun) == 0) {
+            hs_logf("usbms: GET MAX LUN=%u", max_lun);
+            for (u8 lun = 1; lun <= max_lun; lun++) {
+                g_lun = lun;
+                hs_logf("usbms: probing lun=%u", g_lun);
+                ready = wait_lun(true);
+                if (ready == LUN_TRANSPORT) break;
+                if (ready != LUN_READY) continue;
+                /* Only request identification of a populated unit. */
+                if (command(cdb_inquiry, 6, sizeof(inquiry), inquiry) != 0) {
+                    fail("INQUIRY failed on selected logical unit");
+                    goto out;
+                }
+                memcpy(g_info.vendor, inquiry + 8, 8);
+                memcpy(g_info.product, inquiry + 16, 16);
+                break;
+            }
+        } else {
+            hs_logf("usbms: GET MAX LUN failed; no alternate logical unit confirmed");
+        }
     }
-    if (ready != 0) {
+    if (ready != LUN_READY) {
         fail("the drive did not become ready");
         goto out;
     }
+    hs_logf("usbms: selected lun=%u", g_lun);
     u8 capacity[8];
     const u8 cdb_capacity[10] = {0x25, 0};
     if (command(cdb_capacity, 10, 8, capacity) != 0) {
