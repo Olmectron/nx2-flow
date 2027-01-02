@@ -53,10 +53,10 @@ Flow::HostInfo QueryHost() {
 bool HasNetwork() {
     return false;
 }
-bool Download(const std::string&, const std::string&, std::string&, const std::string&) {
+bool Download(const std::string&, const std::string&, std::string&, const std::string&, int) {
     return false;
 }
-bool Download(const std::string&, const std::string&, std::string&) {
+bool Download(const std::string&, const std::string&, std::string&, int) {
     return false;
 }
 bool StartNetwork() {
