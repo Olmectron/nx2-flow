@@ -4,16 +4,24 @@
 // pressed, and the homebrew loader's "start this next" to hand over to the game loader.
 
 #include <cstdio>
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <switch.h>
@@ -94,19 +102,84 @@ bool Sockets() {
     return g_sockets;
 }
 
-/// A connection that is plain or, for https, the system's own TLS over the same socket.
+using Clock = std::chrono::steady_clock;
+using Milliseconds = std::chrono::milliseconds;
+
+int TimeLeft(Clock::time_point deadline) {
+    return static_cast<int>(std::max(Milliseconds::zero(), std::chrono::ceil<Milliseconds>(deadline - Clock::now())).count());
+}
+
+bool Connect(int sock, const addrinfo& addr, Clock::time_point deadline) {
+    if (fcntl(sock, F_SETFL, O_NONBLOCK) < 0) {
+        return false;
+    }
+    if (connect(sock, addr.ai_addr, addr.ai_addrlen) != 0) {
+        if (errno != EINPROGRESS && errno != EINTR) {
+            return false;
+        }
+        pollfd ready{sock, POLLOUT, 0};
+        int n;
+        do {
+            n = poll(&ready, 1, TimeLeft(deadline));
+        } while (n < 0 && errno == EINTR && TimeLeft(deadline) > 0);
+        if (n <= 0) {
+            if (n == 0) {
+                errno = ETIMEDOUT;
+            }
+            return false;
+        }
+        int why = 0;
+        socklen_t size = sizeof why;
+        if (getsockopt(sock, SOL_SOCKET, SO_ERROR, &why, &size) != 0 || why != 0) {
+            if (why != 0) {
+                errno = why;
+            }
+            return false;
+        }
+    }
+    return fcntl(sock, F_SETFL, 0) == 0;
+}
+
+/// A plain connection, or the system's own TLS over the same socket.
 struct Line {
     int sock{-1};
-    bool tls{};
+    int timeout_ms{};
     SslContext context{};
     SslConnection connection{};
-    bool context_open{}, connection_open{};
+    bool context_open{}, connection_open{}, tls{}, ssl_nonblocking{};
+
+    ~Line() {
+        if (connection_open) {
+            sslConnectionClose(&connection);
+        }
+        if (context_open) {
+            sslContextClose(&context);
+        }
+        if (sock >= 0) {
+            close(sock);
+        }
+    }
+
+    bool RetrySsl(Result rc, u32 event, Clock::time_point deadline) {
+        // The SSL service reports NSS's PR_WOULD_BLOCK_ERROR.
+        const int left = TimeLeft(deadline);
+        if (!ssl_nonblocking || R_VALUE(rc) != MAKERESULT(123, 204) || left == 0) {
+            return false;
+        }
+        u32 ready = 0;
+        return R_SUCCEEDED(sslConnectionPoll(&connection, event, &ready, left)) && (ready & event) != 0;
+    }
 
     bool Send(const char* data, std::size_t size) {
         while (size != 0) {
             u32 done = 0;
             if (tls) {
-                if (R_FAILED(sslConnectionWrite(&connection, data, static_cast<u32>(size), &done)) || done == 0) {
+                const auto deadline = Clock::now() + Milliseconds(timeout_ms);
+                Result rc;
+                do {
+                    rc = sslConnectionWrite(&connection, data, static_cast<u32>(size), &done);
+                } while (R_FAILED(rc) && RetrySsl(rc, SslPollEvent_Write, deadline));
+                if (R_FAILED(rc) || done == 0) {
                     return false;
                 }
             } else {
@@ -122,173 +195,485 @@ struct Line {
         return true;
     }
 
-    /// Bytes read; 0 at the end; -1 on an error.
+    /// Bytes read; 0 at the end; -1 on an error or timeout.
     int Receive(char* to, std::size_t size) {
         if (tls) {
+            const auto deadline = Clock::now() + Milliseconds(timeout_ms);
             u32 done = 0;
-            return R_FAILED(sslConnectionRead(&connection, to, static_cast<u32>(size), &done)) ? -1 : static_cast<int>(done);
+            Result rc;
+            do {
+                rc = sslConnectionRead(&connection, to, static_cast<u32>(size), &done);
+            } while (R_FAILED(rc) && RetrySsl(rc, SslPollEvent_Read, deadline));
+            return R_FAILED(rc) ? -1 : static_cast<int>(done);
         }
         return static_cast<int>(recv(sock, to, size, 0));
     }
+};
 
-    void Close() {
-        if (connection_open) {
-            sslConnectionClose(&connection); // (the socket is the connection's from when it was given)
-            sock = -1;
-        }
-        if (context_open) {
-            sslContextClose(&context);
-        }
-        if (sock >= 0) {
-            close(sock);
-        }
-        sock = -1;
-        connection_open = context_open = false;
+struct Url {
+    bool tls{};
+    std::string host, port, target;
+
+    std::string Authority() const {
+        return port == (tls ? "443" : "80") ? host : host + ":" + port;
     }
 };
 
-bool Open(Line& line, const std::string& host, bool tls, std::string& error) {
+char Lower(char c) {
+    return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+bool Equals(std::string_view a, std::string_view b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char a, char b) {
+        return Lower(a) == Lower(b);
+    });
+}
+
+bool Number(std::string_view text, unsigned base, uint64_t& value) {
+    value = 0;
+    if (text.empty()) {
+        return false;
+    }
+    for (char c : text) {
+        c = Lower(c);
+        const unsigned digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : base;
+        if (digit >= base || value > (std::numeric_limits<uint64_t>::max() - digit) / base) {
+            return false;
+        }
+        value = value * base + digit;
+    }
+    return true;
+}
+
+bool UrlText(std::string_view text) {
+    return std::none_of(text.begin(), text.end(), [](unsigned char c) { return c <= ' ' || c == 127 || c == '\\'; });
+}
+
+bool ParseUrl(std::string_view text, Url& url) {
+    const auto scheme = text.find("://");
+    if (scheme == text.npos || !UrlText(text)) {
+        return false;
+    }
+    url.tls = Equals(text.substr(0, scheme), "https");
+    if (!url.tls && !Equals(text.substr(0, scheme), "http")) {
+        return false;
+    }
+    text.remove_prefix(scheme + 3);
+    const auto end = text.find_first_of("/?#");
+    const auto authority = text.substr(0, end);
+    const auto colon = authority.find(':');
+    const auto host = authority.substr(0, colon);
+    if (host.empty() || host.size() > 253 || !std::all_of(host.begin(), host.end(), [](char c) {
+            c = Lower(c);
+            return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-';
+        })) {
+        return false;
+    }
+    url.host.assign(host);
+    std::transform(url.host.begin(), url.host.end(), url.host.begin(), Lower);
+    url.port = url.tls ? "443" : "80";
+    if (colon != authority.npos) {
+        uint64_t port;
+        if (!Number(authority.substr(colon + 1), 10, port) || port == 0 || port > 65535) {
+            return false;
+        }
+        url.port = std::to_string(port);
+    }
+    text = end == text.npos ? std::string_view{} : text.substr(end);
+    url.target.assign(text.substr(0, text.find('#')));
+    if (url.target.empty() || url.target.front() != '/') {
+        url.target.insert(0, "/");
+    }
+    return true;
+}
+
+/// Resolve Location against the actual request URL.
+bool Redirect(const Url& from, std::string_view location, Url& to) {
+    if (!UrlText(location)) {
+        return false;
+    }
+    location = location.substr(0, location.find('#'));
+    if (location.starts_with("//")) {
+        if (!ParseUrl((from.tls ? "https:" : "http:") + std::string(location), to)) {
+            return false;
+        }
+    } else if (location.substr(0, location.find_first_of("/?")).find(':') != location.npos) {
+        if (!ParseUrl(location, to)) {
+            return false;
+        }
+    } else {
+        to = from;
+        if (location.starts_with('/')) {
+            to.target.assign(location);
+        } else if (!location.empty()) {
+            const auto query = to.target.find('?');
+            if (query != std::string::npos) {
+                to.target.resize(query);
+            }
+            if (!location.starts_with('?')) {
+                to.target.resize(to.target.rfind('/') + 1);
+            }
+            to.target.append(location);
+        }
+    }
+    // Remove dot segments without collapsing empty segments or touching the query.
+    const auto query = to.target.find('?');
+    std::string_view path(to.target.data(), std::min(query, to.target.size()));
+    std::string clean;
+    while (!path.empty()) {
+        if (path == "/." || path == "/.." || path.starts_with("/./") || path.starts_with("/../")) {
+            if (path.starts_with("/..") && !clean.empty()) {
+                clean.resize(clean.rfind('/'));
+            }
+            if (path == "/." || path == "/..") {
+                clean += '/';
+                break;
+            }
+            path.remove_prefix(path.starts_with("/..") ? 3 : 2);
+        } else {
+            const auto next = std::min(path.find('/', 1), path.size());
+            clean.append(path.substr(0, next));
+            path.remove_prefix(next);
+        }
+    }
+    to.target.replace(0, query, clean);
+    return true;
+}
+
+bool Open(Line& line, const Url& url, int timeout_ms, std::string& error) {
     addrinfo hints{};
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
     addrinfo* found = nullptr;
-    if (getaddrinfo(host.c_str(), tls ? "443" : "80", &hints, &found) != 0 || !found) {
+    if (getaddrinfo(url.host.c_str(), url.port.c_str(), &hints, &found) != 0 || !found) {
         error = "could not resolve host";
         return false;
     }
+    const auto deadline = Clock::now() + Milliseconds(timeout_ms);
     line.sock = socket(found->ai_family, found->ai_socktype, found->ai_protocol);
-    const bool connected = line.sock >= 0 && connect(line.sock, found->ai_addr, found->ai_addrlen) == 0;
+    const bool connected = line.sock >= 0 && Connect(line.sock, *found, deadline);
+    const int why = errno;
     freeaddrinfo(found);
     if (!connected) {
-        error = "connection failed";
-        line.Close();
+        error = why == ETIMEDOUT ? "connection timed out" : "connection failed";
         return false;
     }
-    if (!tls) {
+    line.timeout_ms = timeout_ms;
+    if (!url.tls) {
+        const timeval wait{timeout_ms / 1000, (timeout_ms % 1000) * 1000};
+        if (setsockopt(line.sock, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait) != 0 ||
+            setsockopt(line.sock, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof wait) != 0) {
+            error = "could not set socket timeouts";
+            return false;
+        }
         return true;
     }
     static bool ssl_ready = false;
     if (!ssl_ready) {
         ssl_ready = R_SUCCEEDED(sslInitialize(3));
     }
-    int taken = -1;
+    error = "TLS setup failed";
     if (!ssl_ready || R_FAILED(sslCreateContext(&line.context, SslVersion_Auto))) {
-        error = "TLS setup failed";
-        line.Close();
         return false;
     }
     line.context_open = true;
     if (R_FAILED(sslContextCreateConnection(&line.context, &line.connection))) {
-        error = "TLS setup failed";
-        line.Close();
         return false;
     }
     line.connection_open = true;
-    if (R_FAILED(sslConnectionSetSocketDescriptor(&line.connection, line.sock, &taken)) ||
-        R_FAILED(sslConnectionSetHostName(&line.connection, host.c_str(), static_cast<u32>(host.size()))) ||
-        R_FAILED(sslConnectionDoHandshake(&line.connection, nullptr, nullptr, nullptr, 0))) {
-        error = "TLS handshake failed";
-        line.Close();
+    // Keep ownership of the POSIX descriptor; the service uses its own duplicate.
+    if (R_FAILED(sslConnectionSetOption(&line.connection, SslOptionType_DoNotCloseSocket, true))) {
+        return false;
+    }
+    const int taken = socketSslConnectionSetSocketDescriptor(&line.connection, line.sock);
+    if ((taken < 0 && errno != ENOENT) ||
+        R_FAILED(sslConnectionSetHostName(&line.connection, url.host.c_str(), static_cast<u32>(url.host.size())))) {
+        return false;
+    }
+    const int left = TimeLeft(deadline);
+    if (left == 0) {
+        error = "connection timed out";
+        return false;
+    }
+    line.ssl_nonblocking = hosversionBefore(16, 0, 0);
+    if (line.ssl_nonblocking ? R_FAILED(sslConnectionSetIoMode(&line.connection, SslIoMode_NonBlocking))
+                            : R_FAILED(sslConnectionSetIoTimeout(&line.connection, left))) {
+        return false;
+    }
+    Result rc;
+    do {
+        rc = sslConnectionDoHandshake(&line.connection, nullptr, nullptr, nullptr, 0);
+    } while (R_FAILED(rc) && line.RetrySsl(rc, SslPollEvent_Read, deadline));
+    if (R_FAILED(rc)) {
+        error = "TLS handshake failed or timed out";
+        return false;
+    }
+    if (!line.ssl_nonblocking && R_FAILED(sslConnectionSetIoTimeout(&line.connection, timeout_ms))) {
         return false;
     }
     line.tls = true;
+    error.clear();
     return true;
 }
 
-/// One GET. 1: the body is in the file; 0: the site says no (404 and the like); -1: an error.
-/// `moved` is where the site sends us instead, when it does.
-int Get(const std::string& url, const std::string& to_file, std::string& moved, std::string& error, const std::string& headers = {}) {
-    const bool tls = url.rfind("https://", 0) == 0;
-    const std::size_t start = url.find("://");
-    if (start == std::string::npos) {
-        return -1;
-    }
-    const std::size_t slash = url.find('/', start + 3);
-    const std::string host = url.substr(start + 3, slash == std::string::npos ? slash : slash - start - 3);
-    const std::string path = slash == std::string::npos ? "/" : url.substr(slash);
-    Line line;
-    if (!Open(line, host, tls, error)) {
-        return -1;
-    }
-    const std::string request =
-        "GET " + path + " HTTP/1.0\r\nHost: " + host + "\r\nUser-Agent: covers/1.0\r\n" + headers + "Connection: close\r\n\r\n";
-    if (!line.Send(request.data(), request.size())) {
-        error = "failed to send HTTP request";
-        line.Close();
-        return -1;
-    }
-    std::string head;
-    std::FILE* out = nullptr;
-    std::size_t body = 0;
-    int status = 0, result = -1;
+constexpr std::size_t HttpHeadLimit = 0x4000;
+
+struct HttpInput {
+    Line& line;
+    std::string& error;
     char block[0x4000];
-    for (;;) {
-        const int n = line.Receive(block, sizeof block);
+    std::size_t at{}, end{};
+
+    bool Fill(std::size_t limit = sizeof block) {
+        const int n = line.Receive(block, limit);
+        at = end = 0;
         if (n < 0) {
-            error = "connection closed unexpectedly";
-            break;
+            error = "HTTP read failed or timed out";
+        } else {
+            end = static_cast<std::size_t>(n);
         }
-        if (n == 0) {
-            result = out ? 1 : (status >= 300 && status < 500 ? 0 : -1);
-            break;
+        return end != 0;
+    }
+
+    bool Bad(const char* why) {
+        if (error.empty()) {
+            error = why;
         }
-        const char* data = block;
-        std::size_t size = static_cast<std::size_t>(n);
-        if (!out && status == 0) {
-            head.append(data, size);
-            const std::size_t end = head.find("\r\n\r\n");
-            if (end == std::string::npos) {
-                if (head.size() > 0x4000) {
-                    error = "invalid HTTP response";
+        return false;
+    }
+
+    bool ReadLine(std::string& text, std::size_t& left) {
+        text.clear();
+        while (left != 0 && (at != end || Fill())) {
+            const auto next = static_cast<const char*>(std::memchr(block + at, '\n', end - at));
+            const std::size_t n = next ? next - (block + at) + 1 : end - at;
+            if (n > left) {
+                break;
+            }
+            left -= n;
+            text.append(block + at, n);
+            at += n;
+            if (next) {
+                if (!text.ends_with("\r\n")) {
                     break;
                 }
-                continue;
+                text.resize(text.size() - 2);
+                return true;
             }
-            std::sscanf(head.c_str(), "HTTP/%*s %d", &status);
-            if (status >= 300 && status < 400) {
-                std::size_t at = head.find("\r\nLocation: ");
-                if (at == std::string::npos) {
-                    at = head.find("\r\nlocation: ");
-                }
-                if (at != std::string::npos) {
-                    moved = head.substr(at + 12, head.find("\r\n", at + 12) - at - 12);
-                }
+        }
+        return Bad("invalid or incomplete HTTP line");
+    }
+
+    bool Copy(std::FILE* out, uint64_t count, bool until_close, uint64_t& body) {
+        while (until_close || count != 0) {
+            const auto limit = until_close ? sizeof block : static_cast<std::size_t>(std::min<uint64_t>(count, sizeof block));
+            if (at == end && !Fill(limit)) {
+                return (until_close && error.empty()) || Bad("incomplete HTTP body");
             }
-            if (status != 200) {
-                result = status >= 300 && status < 500 ? 0 : -1;
-                if (result < 0) {
-                    error = "HTTP " + std::to_string(status);
-                }
+            const auto n = std::min(end - at, limit);
+            if (std::fwrite(block + at, 1, n, out) != n) {
+                return Bad("could not write to SD card");
+            }
+            at += n;
+            body += n;
+            if (!until_close) {
+                count -= n;
+            }
+        }
+        return true;
+    }
+};
+
+std::string_view Trim(std::string_view text) {
+    const auto start = text.find_first_not_of(" \t");
+    return start == text.npos ? std::string_view{} : text.substr(start, text.find_last_not_of(" \t") - start + 1);
+}
+
+struct HttpHead {
+    int status{};
+    bool chunked{}, has_length{};
+    uint64_t length{};
+    std::string location;
+};
+
+bool ReadHead(HttpInput& in, HttpHead& head) {
+    std::size_t left = HttpHeadLimit;
+    std::string text;
+    do {
+        head = {};
+        if (!in.ReadLine(text, left)) {
+            return false;
+        }
+        uint64_t status;
+        if (text.size() < 12 || (!text.starts_with("HTTP/1.0 ") && !text.starts_with("HTTP/1.1 ")) ||
+            !Number(std::string_view(text).substr(9, 3), 10, status) || status < 100 || status > 599 ||
+            (text.size() > 12 && text[12] != ' ')) {
+            return in.Bad("invalid HTTP status line");
+        }
+        head.status = static_cast<int>(status);
+        bool has_location = false;
+        for (;;) {
+            if (!in.ReadLine(text, left)) {
+                return false;
+            }
+            if (text.empty()) {
                 break;
             }
-            out = std::fopen((to_file + ".part").c_str(), "wb");
-            if (!out) {
-                error = "could not write to SD card";
-                break;
+            const auto colon = text.find(':');
+            if (colon == 0 || colon == text.npos || text.find_first_of(" \t") < colon) {
+                return in.Bad("invalid HTTP header");
             }
-            const std::string rest = head.substr(end + 4);
-            std::fwrite(rest.data(), 1, rest.size(), out);
-            body += rest.size();
-            continue;
+            const auto name = std::string_view(text).substr(0, colon);
+            const auto value = Trim(std::string_view(text).substr(colon + 1));
+            if (head.status >= 300 && head.status < 400 && Equals(name, "Location")) {
+                if (has_location) {
+                    return in.Bad("multiple HTTP locations");
+                }
+                has_location = true;
+                head.location.assign(value);
+            } else if (head.status == 200 && Equals(name, "Transfer-Encoding")) {
+                if (head.chunked || !Equals(value, "chunked")) {
+                    return in.Bad("unsupported HTTP transfer encoding");
+                }
+                head.chunked = true;
+            } else if (head.status == 200 && Equals(name, "Content-Length")) {
+                uint64_t length;
+                if (!Number(value, 10, length) || (head.has_length && length != head.length)) {
+                    return in.Bad("invalid HTTP content length");
+                }
+                head.has_length = true;
+                head.length = length;
+            }
         }
-        if (out) {
-            std::fwrite(data, 1, size, out);
-            body += size;
+    } while (head.status < 200 && head.status != 101);
+    return true;
+}
+
+bool CopyChunks(HttpInput& in, std::FILE* out, uint64_t& body) {
+    std::string text;
+    for (;;) {
+        std::size_t left = HttpHeadLimit;
+        uint64_t length;
+        if (!in.ReadLine(text, left) || !Number(Trim(std::string_view(text).substr(0, text.find(';'))), 16, length)) {
+            return in.Bad("invalid HTTP chunk size");
+        }
+        if (length == 0) {
+            left = HttpHeadLimit;
+            do {
+                if (!in.ReadLine(text, left)) {
+                    return false;
+                }
+            } while (!text.empty());
+            return true;
+        }
+        left = 2;
+        if (!in.Copy(out, length, false, body) || !in.ReadLine(text, left) || !text.empty()) {
+            return in.Bad("invalid HTTP chunk ending");
         }
     }
-    line.Close();
-    if (out) {
-        std::fclose(out);
-        // (a picture is thousands of bytes: less is a page that says there is none; an answer to a question can be short)
-        if (result == 1 && (body > 2000 || (!headers.empty() && body > 0))) {
-            std::remove(to_file.c_str());
-            std::rename((to_file + ".part").c_str(), to_file.c_str());
-        } else {
-            std::remove((to_file + ".part").c_str());
-            result = result == 1 ? 0 : result;
-        }
+}
+
+/// One GET. 1: the body is in the file; 0: the site says no or redirects; -1: an error.
+int Get(const Url& url, const std::string& to_file, std::string& moved, std::string& error,
+        const std::string* headers, int timeout_ms, bool& opened) {
+    Line line;
+    opened = Open(line, url, timeout_ms, error);
+    if (!opened) {
+        return -1;
     }
+    const std::string request = "GET " + url.target + " HTTP/1.1\r\nHost: " + url.Authority() +
+        "\r\nUser-Agent: covers/1.0\r\n" + (headers ? *headers : "") + "Connection: close\r\n\r\n";
+    if (!line.Send(request.data(), request.size())) {
+        error = "failed to send HTTP request";
+        return -1;
+    }
+    HttpInput in{line, error, {}, 0, 0};
+    HttpHead head;
+    if (!ReadHead(in, head)) {
+        return -1;
+    }
+    if (head.status != 200) {
+        if (head.status >= 300 && head.status < 400 && head.status != 304) {
+            moved = head.location;
+        }
+        if (head.status >= 300 && head.status < 500) {
+            return 0;
+        }
+        error = "HTTP " + std::to_string(head.status);
+        return -1;
+    }
+    // Transfer-Encoding frames the body when present, not Content-Length.
+    const std::string part = to_file + ".part";
+    std::FILE* out = std::fopen(part.c_str(), "wb");
+    if (!out) {
+        error = "could not write to SD card";
+        return -1;
+    }
+    uint64_t body = 0;
+    const bool complete = head.chunked ? CopyChunks(in, out, body) : in.Copy(out, head.length, !head.has_length, body);
+    int result = complete ? 0 : -1;
+    if (std::fclose(out) != 0) {
+        error = "could not write to SD card";
+        result = -1;
+    }
+    // A picture is thousands of bytes; an answer to a question can be short.
+    if (result == 0 && (body > 2000 || (headers && body > 0))) {
+        std::remove(to_file.c_str());
+        if (std::rename(part.c_str(), to_file.c_str()) == 0) {
+            return 1;
+        }
+        error = "could not move downloaded file";
+        result = -1;
+    }
+    std::remove(part.c_str());
     return result;
+}
+
+bool DownloadFile(const std::string& url, const std::string& to_file, std::string& error,
+                  const std::string* headers, int timeout_ms) {
+    error.clear();
+    Url at;
+    if (timeout_ms <= 0) {
+        error = "invalid download timeout";
+        return false;
+    }
+    if (!ParseUrl(url, at) || (headers && !at.tls)) {
+        error = "invalid download URL";
+        return false;
+    }
+    if (!Sockets()) {
+        error = "no network";
+        return false;
+    }
+    const Url first = at;
+    for (int hop = 0;; ++hop) {
+        std::string moved;
+        bool opened;
+        int result = Get(at, to_file, moved, error, headers, timeout_ms, opened);
+        if (!opened && !headers && at.tls && at.port == "443") {
+            // A public picture may still be available over plain HTTP if TLS could not be opened.
+            at.tls = false;
+            at.port = "80";
+            error.clear();
+            result = Get(at, to_file, moved, error, nullptr, timeout_ms, opened);
+        }
+        if (result == 1) {
+            return true;
+        }
+        if (moved.empty()) {
+            return false;
+        }
+        Url next;
+        if (hop == 5) {
+            error = "too many HTTP redirects";
+            return false;
+        }
+        if (!Redirect(at, moved, next) || (headers && (!next.tls || next.host != first.host || next.port != first.port))) {
+            error = "invalid or disallowed HTTP redirect";
+            return false;
+        }
+        at = next;
+    }
 }
 
 } // namespace
@@ -328,51 +713,13 @@ bool HasNetwork() {
            status == NifmInternetConnectionStatus_Connected && Sockets();
 }
 
-bool Download(const std::string& url, const std::string& to_file, std::string& error) {
-    if (!Sockets()) {
-        error = "no network";
-        return false;
-    }
-    std::string at = url;
-    for (int hop = 0; hop < 4; ++hop) {
-        std::string moved;
-        int result = Get(at, to_file, moved, error);
-        if (result < 0 && at.rfind("https://", 0) == 0) {
-            // (a console that can't make the secure connection may still be let have the picture plainly)
-            error.clear();
-            result = Get("http://" + at.substr(8), to_file, moved, error);
-        }
-        if (result == 1) {
-            return true;
-        }
-        if (moved.empty() || moved.find("://") == std::string::npos) {
-            return false;
-        }
-        at = moved;
-    }
-    return false;
+bool Download(const std::string& url, const std::string& to_file, std::string& error, int timeout_ms) {
+    return DownloadFile(url, to_file, error, nullptr, timeout_ms);
 }
 
-bool Download(const std::string& url, const std::string& to_file, std::string& error, const std::string& headers) {
-    if (!Sockets()) {
-        error = "no network";
-        return false;
-    }
-    std::string at = url;
-    for (int hop = 0; hop < 4; ++hop) {
-        std::string moved;
-        if (Get(at, to_file, moved, error, headers) == 1) {
-            return true;
-        }
-        // (sent on only to the same site, over a secure connection: what goes with it, a key, is that site's alone)
-        const std::size_t end = at.find('/', 8);
-        const std::string site = at.substr(0, end == std::string::npos ? at.size() : end) + "/";
-        if (moved.rfind(site, 0) != 0 || site.rfind("https://", 0) != 0) {
-            return false;
-        }
-        at = moved;
-    }
-    return false;
+bool Download(const std::string& url, const std::string& to_file, std::string& error, const std::string& headers,
+              int timeout_ms) {
+    return DownloadFile(url, to_file, error, &headers, timeout_ms);
 }
 
 bool StartNetwork() {

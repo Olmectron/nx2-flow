@@ -194,10 +194,12 @@ bool HasNetwork();
 
 /// Fetches a URL into a file. False, with `error` in words when there is something to say,
 /// when it couldn't (a 404 is no error to tell: the thing isn't there).
-bool Download(const std::string& url, const std::string& to_file, std::string& error);
+/// A positive timeout in milliseconds covers TCP/TLS setup and each I/O wait, not DNS.
+bool Download(const std::string& url, const std::string& to_file, std::string& error, int timeout_ms = 15000);
 /// The same with lines of the request's own (each ending in \r\n: a key, say), and any answer of the site's kept, however
-/// short; never tried again plainly, so that what it says is never sent in the clear.
-bool Download(const std::string& url, const std::string& to_file, std::string& error, const std::string& headers);
+/// short; HTTPS only, including redirects, which must keep the original host and port.
+bool Download(const std::string& url, const std::string& to_file, std::string& error, const std::string& headers,
+              int timeout_ms = 15000);
 
 /// Makes the machine's sockets ready (the console's are a service to open). False when there are none.
 bool StartNetwork();
