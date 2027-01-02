@@ -325,6 +325,13 @@ int main(int argc, char **argv) {
             if (main_stack_src) main_stack_size = need;
         }
     }
+#if defined(__SWITCH2__) && defined(NX2_LOADER)
+    // Preserve the movie work arena before returning the unused loader heap.
+    if (!opened) {
+        extern void nx2_vp9_reserve(void);
+        nx2_vp9_reserve();
+    }
+#endif
     // (The room kept for the game's modules, tables and unpacked files was a guess made before the game was known. Now that it
     // is, what the loader won't use of it is the game's: the program's heap is made that much smaller, as it was made the
     // host's part alone before. game.c says how far it needs to reach.)

@@ -781,6 +781,73 @@ static void legacy_buffers(u8 *m, u64 near) {
         }
     }
 }
+#if defined(__SWITCH2__) && defined(NX2_LOADER)
+#include "vp9_memory.h"
+
+// Mario Galaxy's 1080p VP9 movie decoder needs an 80 MiB pitch-linear
+// work arena (libounce's VP9 size table). A host with 96 MiB of remote
+// memory, 31 MiB already used, initialized normally but GetFrame returned
+// 0xfa66f. Supplying transfer memory instead played both prologue movies.
+// Keep this title-specific until other codecs and sizes are tested.
+static void *vp9_work;
+static u32 vp9_work_lock, vp9_work_owner;
+static Handle vp9_work_handle;
+
+void nx2_vp9_reserve(void) {
+    if (nx2_compat && nx2_game_title_id==0x010099c022b96000ull && nx2_big_size && !vp9_work)
+        vp9_work=nx2_big_alloc(NX2_VP9_WORK_BYTES,1);
+}
+
+static int vp9_memory_before(u8 *m,u32 h,const char *who,const char *module,u32 type) {
+    if (type!=226 || !nx2_compat || nx2_game_title_id!=0x010099c022b96000ull ||
+        !starts(who,"appletOE.") || !starts(module,"compat2") ||
+        !nx2_vp9_remote_init(m,0x100)) return 0;
+    u64 total=0,used=0;
+    if (svcGetInfo(&total,31,CUR_PROCESS_HANDLE,0) || svcGetInfo(&used,32,CUR_PROCESS_HANDLE,0) ||
+        used>total || total-used>=NX2_VP9_WORK_BYTES) return 0;
+    nx2_spin_lock(&vp9_work_lock);
+    if (vp9_work_owner || !nx2_big_size) {
+        nx2_spin_unlock(&vp9_work_lock);
+        return 0;
+    }
+    if (!vp9_work) vp9_work=nx2_big_alloc(NX2_VP9_WORK_BYTES,0);
+    Handle t=0;
+    u32 rc=vp9_work?svcCreateTransferMemory(&t,vp9_work,NX2_VP9_WORK_BYTES,Perm_None):~0u;
+    if (rc || !t) {
+        nx2_spin_unlock(&vp9_work_lock);
+        nx2_log("[movie] VP9 transfer memory unavailable (%x); using original remote-memory request\n",(u64)rc);
+        return 0;
+    }
+    vp9_work_owner=h;
+    vp9_work_handle=t;
+    nx2_vp9_transfer_init(m,0x100,t);
+    nx2_spin_unlock(&vp9_work_lock);
+    nx2_log("[movie] VP9: %u MiB remote free; using 80 MiB transfer memory\n",(total-used)>>20);
+    return 1;
+}
+
+static void vp9_memory_after(u8 *m,u32 h,u32 type,u32 rc,int converted) {
+    // Do not fake success or retry initialization after a service failure.
+    if (converted) {
+        nx2_log("[movie] VP9 transfer initialization: %x/%x\n",(u64)rc,(u64)(rc?0:short_result(m)));
+        if (!rc && (rd32(m)&0xffff)==217) put32(m,(rd32(m)&0xffff0000u)|226u);
+    }
+    if (!converted && type!=117 && type!=131) return;
+    nx2_spin_lock(&vp9_work_lock);
+    if (vp9_work_owner==h) {
+        if ((converted && (rc || short_result(m))) || (!converted && type==117) || type==131) {
+            if (vp9_work_handle) svcCloseHandle(vp9_work_handle);
+            vp9_work_handle=0;
+        }
+        // Command 115 finalizes without a result payload. Keep the bounded
+        // arena for the next movie; the kernel checks any outstanding lease
+        // on the next CreateTransferMemory call.
+        if (type==131 && !rc) vp9_work_owner=0;
+    }
+    nx2_spin_unlock(&vp9_work_lock);
+}
+#endif
+
 static void send_sync(u64 *r, const char *module, u64 off, int log) {
     u8 *m = tls();
     if (nx2_sdk_legacy) legacy_buffers(m, (u64)r);  // (r: the calling thread's stack)
@@ -1111,8 +1178,13 @@ static void send_sync(u64 *r, const char *module, u64 off, int log) {
 #endif
     Nx2LdnReq ldn_req = {0};
     if (!forced) nx2_ldn_before(m, who, &ldn_req);
+#if defined(__SWITCH2__) && defined(NX2_LOADER)
+    const int vp9_converted=!forced && vp9_memory_before(m,h,who,module,type);
+#endif
     u32 rc = forced ? 0 : svcSendSyncRequest(h);
 #if defined(__SWITCH2__) && defined(NX2_LOADER)
+    if (!forced && nx2_game_title_id==0x010099c022b96000ull &&
+        (vp9_converted || type==117 || type==131)) vp9_memory_after(m,h,type,rc,vp9_converted);
     if (vi2_rates) nx2_log("[vi2] ... answered: %x\n", (u64)(rc ? rc : short_result(m)));
     // (the place of the session closed above is the system's again only once the applet service has seen it closed: until then
     // sm still says "out of sessions" (0x615). Asked again for half a second at most.)
