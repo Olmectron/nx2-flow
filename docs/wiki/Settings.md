@@ -13,7 +13,7 @@ The settings are in categories, at the left; the rows of the one chosen are at t
 | **A** or Right | On the categories: go to its rows. On a row: open it, or do what it says. |
 | Left / Right | Change a row that has arrows. Left on a row without arrows goes back to the categories. |
 | **L** / **R** | The previous or next category, from anywhere in Settings. |
-| **Y** | Games from: the next of the SD card and the sources turned on (the corner at the top right says which). |
+| **Y** | Games from: the next of the SD card, the sources turned on, and All sources (the corner at the top right says which). |
 | **B** | From the rows, back to the categories; from the categories, close Settings. **-** closes it at once. The settings are saved. |
 
 The help under the rows says what the focused row does. The bottom shows the host and the game loader's path. The game
@@ -46,7 +46,7 @@ The first category: one row for each view, with its folders of games, its layout
 |---|---|---|
 | USB drive | Off, On | Games may be listed from a USB drive. Off: Games from passes it over. |
 | PC on the network | Off, On | Games may be listed from a PC on the same network that serves them with the companion. Off: Games from passes it over. |
-| Games from | SD card, and those turned on | Where the games listed are, never two at once. Only when one of the two above is on. **Y** anywhere in Settings does the same. Styles can show a button for it (the `source` action; the Channels style has one). |
+| Games from | SD card, those turned on, All sources | All sources lists the SD card and enabled remote sources together. Only when one of the two above is on. **Y** anywhere in Settings does the same. Styles can show a button for it (the `source` action; the Channels style has one). |
 | USB drive speed | A | (USB drive on) What the drive was measured at when its games were listed, and what games that is enough for. **A** measures again. |
 | PC speed | A | (PC on) The same, for the PC. |
 | PC address | Found by itself, or typed | (PC on) The PC that serves games. Left to itself, the console asks the network which PC is serving. **A** types an address (`auto` leaves it to itself again). |
@@ -230,7 +230,9 @@ and the receiver's PING says ` fs=exfat` or ` fs=fat32` after its version.
 ![Settings: Games from](images/games-from-sd.png)
 
 **Games from**, the second row, says where the games listed are: the SD card, a USB drive, or a PC on the same network
-that serves them with the companion. Games from a drive or a PC are read from there as they run. Both are
+that serves them with the companion. Choose **All sources** to list the SD card and the enabled remote sources together,
+with games started from their own device. Copies on different devices are listed separately. Views with their own folders
+keep those folders. Games from a drive or a PC are read from there as they run. Both are
 **highly experimental and at your own risk** (from 0.7.0), and LayeredFS needs the nx2 fork's kaiHEN files on the card
 for them (`/kaihen/bin/hen/main` and `/kaihen/bin/ro/main`, in a zip with the release). Without them their games start with the
 game loader (0.8.0).

@@ -728,7 +728,7 @@ void App::Start() {
         MakeFolders(kDefaultGames); // (so that there is somewhere to put the first game)
     }
     Rescan();
-    if (source_usb || source_pc) {
+    if (ListsRemote()) {
         StartUsbScan(); // (the drive's games, or the PC's: listed when its thread has read it)
     }
     NoteCard(true);
@@ -801,11 +801,13 @@ void App::LoadSettings() {
     }
     source_usb = Value(cfg, "source") == "usb";
     source_pc = Value(cfg, "source") == "pc";
+    source_all = Value(cfg, "source") == "all";
     pc_host = Value(cfg, "pc_host");
     // (the sources turned on: one in use from before is on)
     sources_known = !Value(cfg, "usb").empty() || !Value(cfg, "network").empty();
     use_usb = Value(cfg, "usb") == "on" || source_usb;
     use_net = Value(cfg, "network") == "on" || source_pc;
+    source_all = source_all && (use_usb || use_net);
     whole_romfs = Value(cfg, "whole") != "off";
     renderer = Value(cfg, "renderer");
     if (renderer != "gpu" && renderer != "software") {
@@ -853,7 +855,7 @@ void App::SaveSettings() {
     } else {
         cfg["language"] = game_language;
     }
-    cfg["source"] = source_pc ? "pc" : source_usb ? "usb" : "sd";
+    cfg["source"] = source_all ? "all" : source_pc ? "pc" : source_usb ? "usb" : "sd";
     cfg["pc_host"] = pc_host;
     if (sources_known) {
         cfg["usb"] = use_usb ? "on" : "off";
@@ -1159,19 +1161,28 @@ bool App::GiveName(const Game& game, const std::string& name) {
 
 void App::Rescan() {
     const std::string keep = Selected() ? Selected()->path : std::string{};
-    if (source_usb || source_pc) {
-        library = UsbGames(); // (its files' facts were read by the scan's thread, while it had the drive)
-        GivenNames(library);
-    } else {
+    library.clear();
+    if (source_all || !ListsRemote()) {
         library = ScanGames(games_folder);
         CardGames(library);
         NspFacts(library);
-        GivenNames(library);
-        std::sort(library.begin(), library.end(), [](const Game& a, const Game& b) {
-            const std::string x = LowerCase(a.title), y = LowerCase(b.title);
-            return x != y ? x < y : a.path < b.path;
-        });
+        if (source_all) {
+            for (Game& game : library) {
+                game.note += (game.note.empty() ? "On " : ", on ") + std::string{"the SD card"};
+            }
+        }
     }
+    if (ListsRemote()) {
+        // Remote metadata and related archives have already been resolved on their own device.
+        // Never group an SD game's update or DLC with a remote game's files.
+        std::vector<Game> remote = UsbGames();
+        library.insert(library.end(), std::make_move_iterator(remote.begin()), std::make_move_iterator(remote.end()));
+    }
+    GivenNames(library);
+    std::sort(library.begin(), library.end(), [](const Game& a, const Game& b) {
+        const std::string x = LowerCase(a.title), y = LowerCase(b.title);
+        return x != y ? x < y : a.path < b.path;
+    });
     for (Game& game : library) {
         if (!game.id.empty()) {
             game.slot = Value(ReadSettings(game.Folder() + "/game.cfg"), "save");
@@ -1348,9 +1359,9 @@ std::string UsbSpeedVerdict(double mbs) {
 }
 std::thread g_usb_thread;
 std::atomic<bool> g_usb_done{false}, g_usb_cancel{false};
-UsbScanResult g_usb_result; // (the thread's; the menu reads it once g_usb_done is set)
+UsbScanResult g_usb_result, g_pc_result; // (the thread's; the menu reads it once g_usb_done is set)
 // What the thread reads: a USB drive, or a PC at g_scan_host (empty: found by asking the network). Set before it starts.
-bool g_scan_pc = false;
+bool g_scan_usb = false, g_scan_pc = false;
 std::string g_scan_host;
 
 /// The games of a USB drive or a PC (open) under `roots` ("": its top) and a few folders down: folders with a romfs.bin
@@ -1493,9 +1504,8 @@ void WalkRemote(bool pc, const std::vector<std::string>& roots, UsbScanResult& r
 }
 
 /// The thread: the drive opened and measured, its game folders found, and what the shelf shows of each copied to the card.
-void ScanUsbDrive() {
+UsbScanResult ScanRemoteSource(bool pc) {
     UsbScanResult r;
-    const bool pc = g_scan_pc;
     r.host = g_scan_host;
     const bool open = pc ? (!r.host.empty() || Platform::PcFind(r.host, r.why)) && Platform::PcOpen(r.host, r.why)
                          : Platform::UsbOpen(r.why);
@@ -1517,12 +1527,20 @@ void ScanUsbDrive() {
             Platform::PcClose(); // (a start connects again for the game's code; HEN makes its own connection for the image)
         }
     }
-    g_usb_result = std::move(r);
+    return r;
+}
+
+void ScanUsbDrive() {
+    g_usb_result = {};
+    g_pc_result = {};
+    if (g_scan_usb && !g_usb_cancel) g_usb_result = ScanRemoteSource(false);
+    if (g_scan_pc && !g_usb_cancel) g_pc_result = ScanRemoteSource(true);
     g_usb_done = true;
 }
 } // namespace
 
 void App::StartUsbScan() {
+    if (!ListsRemote()) return;
     if (view_scanning && (view_job_parts & 6)) {
         StopViewScan(); // (one reader of the drive or the PC at a time: the view's own folders are read again after)
     }
@@ -1536,13 +1554,14 @@ void App::StartUsbScan() {
     g_usb_done = false;
     g_usb_cancel = false;
     usb_scanning = true;
-    g_scan_pc = source_pc;
+    g_scan_usb = ListsUsb();
+    g_scan_pc = ListsPc();
     g_scan_host = pc_host;
     Nup::SetRemote([](const std::string& path, std::uint64_t& size) {
         return path[0] == 'n' ? Platform::PcReader(path.substr(4), size) : Platform::UsbReader(path.substr(4), size);
     });
     g_usb_thread = std::thread{ScanUsbDrive};
-    Notice(source_pc ? "Looking for the PC's games..." : "Reading the USB drive...");
+    Notice(source_all ? "Reading enabled storage sources..." : source_pc ? "Looking for the PC's games..." : "Reading the USB drive...");
 }
 
 void App::StopUsbScan() {
@@ -1555,49 +1574,50 @@ void App::StopUsbScan() {
 }
 
 void App::PollUsbScan() {
-    if (!usb_scanning) {
-        return;
-    }
+    if (!usb_scanning) return;
     if (!g_usb_done) {
-        if ((source_usb || source_pc) && notice_left < 1.0f) {
-            Notice(g_scan_pc ? "Looking for the PC's games..." : "Reading the USB drive..."); // (said for as long as it takes)
+        if (ListsRemote() && notice_left < 1.0f) {
+            Notice(source_all ? "Reading enabled storage sources..." : g_scan_pc ? "Looking for the PC's games..." : "Reading the USB drive...");
         }
         return;
     }
     g_usb_thread.join();
     usb_scanning = false;
-    if ((g_scan_pc ? !source_pc : !source_usb) || usb_stale) {
-        // (another source was chosen meanwhile, or this one is to be read once more)
-        if (!g_scan_pc) {
-            Platform::UsbClose();
-        }
+    if (usb_stale || g_scan_usb != ListsUsb() || g_scan_pc != ListsPc()) {
+        // Source selection changed while scanning. Discard the entire obsolete result.
+        if (g_scan_usb) Platform::UsbClose();
         usb_stale = false;
-        if (source_usb || source_pc) {
-            StartUsbScan();
-        }
+        if (ListsRemote()) StartUsbScan();
         return;
     }
-    usb_found = std::move(g_usb_result.found);
-    usb_files = std::move(g_usb_result.files);
-    usb_why = std::move(g_usb_result.why);
-    usb_speed = g_usb_result.speed;
+    if (g_scan_usb) {
+        usb_found = std::move(g_usb_result.found);
+        usb_files = std::move(g_usb_result.files);
+        usb_why = std::move(g_usb_result.why);
+        usb_speed = g_usb_result.speed;
+    }
+    if (g_scan_pc) {
+        pc_games_found = std::move(g_pc_result.found);
+        pc_files = std::move(g_pc_result.files);
+        pc_why = std::move(g_pc_result.why);
+        pc_speed = g_pc_result.speed;
+        pc_found = g_pc_result.host;
+        pc_wifi = g_pc_result.wifi;
+        pc_bars = g_pc_result.bars;
+    }
     usb_watch = 0.5f;
-    if (source_pc) {
-        pc_found = g_usb_result.host;
-        pc_wifi = g_usb_result.wifi;
-        pc_bars = g_usb_result.bars;
-        Rescan();
-        if (!usb_why.empty()) {
-            Notice("PC: " + usb_why, true);
-        } else {
-            Notice("Games from the PC at " + pc_found + ": " + Count(usb_found.size() + usb_files.size(), "game", "games") +
-                   (usb_speed.row > 0 ? ". It serves at " + SpeedText(usb_speed.row) : "") +
-                   (pc_wifi ? " over Wi-Fi" : " over the cable"));
-        }
-        return;
-    }
     Rescan();
-    if (!usb_why.empty()) {
+    if (source_all) {
+        std::string line = "All sources: " + Count(games.size(), "item", "items");
+        if (ListsUsb() && !usb_why.empty()) line += " | USB: " + usb_why;
+        if (ListsPc() && !pc_why.empty()) line += " | PC: " + pc_why;
+        Notice(line);
+    } else if (source_pc) {
+        if (!pc_why.empty()) Notice("PC: " + pc_why, true);
+        else Notice("Games from the PC at " + pc_found + ": " + Count(pc_games_found.size() + pc_files.size(), "game", "games") +
+                    (pc_speed.row > 0 ? ". It serves at " + SpeedText(pc_speed.row) : "") +
+                    (pc_wifi ? " over Wi-Fi" : " over the cable"));
+    } else if (!usb_why.empty()) {
         Notice("USB drive: " + usb_why, true);
     } else {
         Notice("Games from the USB drive: " + Count(usb_found.size() + usb_files.size(), "game", "games") +
@@ -1646,7 +1666,13 @@ std::vector<Game> RemoteGames(const std::vector<UsbFound>& found, const std::vec
 } // namespace
 
 std::vector<Game> App::UsbGames() const {
-    return RemoteGames(usb_found, usb_files, source_pc, pc_found);
+    std::vector<Game> out;
+    if (ListsUsb()) out = RemoteGames(usb_found, usb_files, false, {});
+    if (ListsPc()) {
+        std::vector<Game> pc = RemoteGames(pc_games_found, pc_files, true, pc_found);
+        out.insert(out.end(), std::make_move_iterator(pc.begin()), std::make_move_iterator(pc.end()));
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1997,7 +2023,7 @@ void App::PollViewScan(float dt) {
 
 void App::DrawLoadingLine(Canvas& c) {
     const std::string text = view_scanning ? view_line
-                             : usb_scanning ? std::string{source_pc ? "Looking for the PC's games..." : "Reading the USB drive..."}
+                             : usb_scanning ? std::string{source_all ? "Reading enabled storage sources..." : source_pc ? "Looking for the PC's games..." : "Reading the USB drive..."}
                                             : std::string{};
     if (text.empty()) {
         return;
@@ -2021,53 +2047,53 @@ bool App::SourceLayered(int which) const {
     return which == 0 || (which == 1 ? Platform::HenReadsUsb() : Platform::HenReadsNet());
 }
 
-void App::SetSource(int which, int step) {
-    // (one turned off in Settings > USB drive and PC: passed over without a word. The game loader reads both by itself; only a
-    // start through LayeredFS needs the kaiHEN that reads games from them: StartsLayered)
-    for (int tries = 0; tries < 3 && !SourceOn(which); ++tries) {
-        which = (which + (step < 0 ? 2 : 1)) % 3;
-    }
-    if (!SourceOn(which)) {
-        which = 0;
-    }
-    if (which == Source()) {
-        return;
-    }
-    if (view_scanning && (view_job_parts & 6)) {
-        StopViewScan(); // (the drive may be let go below)
-    }
-    const bool was_usb = source_usb;
-    source_usb = which == 1;
-    source_pc = which == 2;
-    settings_changed = true;
+std::string App::SourceLabel() const {
+    return source_all ? "All sources" : source_pc ? "PC (network)" : source_usb ? "USB drive" : "SD card";
+}
+
+void App::ClearRemoteGames() {
     usb_found.clear();
+    usb_files.clear();
     usb_why.clear();
     usb_speed = {};
+    pc_games_found.clear();
+    pc_files.clear();
+    pc_why.clear();
+    pc_speed = {};
     pc_found.clear();
-    if (which != 0) {
-        if (!usb_scanning && was_usb) {
-            Platform::UsbClose(); // (before Rescan, whose view may start reading the drive again)
-        }
-        Rescan(); // (nothing of the drive or the PC yet: what else the shelf shows)
-        StartUsbScan(); // (its games: listed when the thread has read it; one running for another source ends first)
-        return;
-    }
+    pc_wifi = false;
+    pc_bars = 0;
+}
+
+void App::RefreshSources() {
+    if (view_scanning && (view_job_parts & 6)) StopViewScan();
     if (usb_scanning) {
-        g_usb_cancel = true; // (its thread is let end; the drive is let go then, in PollUsbScan)
-    } else if (was_usb) {
+        usb_stale = true;
+        g_usb_cancel = true;
+    } else {
         Platform::UsbClose();
     }
-    // (listing the card can take a few seconds: said first, done the next frame)
-    Notice("Reading the SD card...");
+    ClearRemoteGames();
+    view_games_for.clear();
     source_pending = true;
+    Notice(source_all || !ListsRemote() ? "Reading the SD card..." : "Reading storage...");
+}
+
+void App::SetSource(int which, int step) {
+    which = SourceSelection::Normalize(which, step, use_usb, use_net);
+    if (which == Source()) return;
+    source_usb = which == 1;
+    source_pc = which == 2;
+    source_all = which == 3;
+    settings_changed = true;
+    RefreshSources();
 }
 
 void App::FinishSource() {
     source_pending = false;
     Rescan();
-    if (!source_usb) {
-        Notice("Games from the SD card: " + Count(games.size(), "game", "games"));
-    }
+    if (ListsRemote()) StartUsbScan();
+    else Notice("Games from the SD card: " + Count(games.size(), "game", "games"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2587,14 +2613,16 @@ Request App::UpdateInner(const Input& in, float dt) {
         }
         return UpdateAsk(in);
     }
-    if ((source_usb || ViewUses("usb")) && !usb_scanning && !view_scanning && mode == Mode::Shelf && (usb_watch -= dt) <= 0.0f) {
+    if ((ListsUsb() || ViewUses("usb")) && !usb_scanning && !view_scanning && mode == Mode::Shelf && (usb_watch -= dt) <= 0.0f) {
         usb_watch = 0.5f;
         if (Platform::UsbChanged()) {
             Platform::UsbClose();
             view_games_for.clear(); // (the open view's own folders read again too)
-            if (source_usb) {
+            if (ListsUsb()) {
                 usb_found.clear();
+                usb_files.clear();
                 usb_speed = {};
+                usb_why.clear();
                 Rescan();
                 StartUsbScan();
             } else {
@@ -3659,12 +3687,12 @@ bool App::AskUsbSpeed(const Game& game) {
 
 bool App::AskPcSpeed(const Game& game) {
     const bool switch2 = IsSwitch2(game);
-    const int level = UsbSpeedLevel(usb_speed.row, switch2);
+    const int level = UsbSpeedLevel(pc_speed.row, switch2);
     if (level == 0 && !pc_wifi) {
         return false;
     }
     const std::string how = pc_wifi ? " over Wi-Fi" : " over the cable";
-    const std::string read = usb_speed.row > 0 ? "The PC served this console at " + SpeedText(usb_speed.row) + how + ". "
+    const std::string read = pc_speed.row > 0 ? "The PC served this console at " + SpeedText(pc_speed.row) + how + ". "
                                                : "The console reaches the PC" + how + ". ";
     usb_ask_path = game.path;
     usb_ask_prestart = prestart_passed;
@@ -7040,11 +7068,11 @@ void App::UpdateBackups(const Input& in) {
 std::vector<App::Row> App::SettingsRows() {
     std::vector<Row> rows;
     rows.push_back({"Games folder", games_folder, "SD card folder scanned for games (.nup, .nsp, .xci, and unpacked folders).", false});
-    rows.push_back({"Games from", source_pc ? "PC (network)" : source_usb ? "USB drive" : "SD card",
-                    std::string{"Where the games listed are: the card's games folder, or a USB drive or a PC turned on in "
+    rows.push_back({"Games from", SourceLabel(),
+                    std::string{"Where the games listed are: SD, USB, PC, or All sources (every enabled source) in "
                                 "USB drive and PC (the next row). Y anywhere in the settings goes to the next."} +
                         (!use_usb && !use_net ? " Now: only the SD card is turned on." : "") +
-                        ((source_usb || source_pc) && !usb_why.empty() ? " Now: " + usb_why + "." : ""),
+                        (source_usb && !usb_why.empty() ? " Now: " + usb_why + "." : source_pc && !pc_why.empty() ? " Now: " + pc_why + "." : ""),
                     true});
     rows.push_back({"USB drive and PC", SourcesText(),
                     "Games from a USB drive, or from a PC on the same network that serves them with the nx2-flow companion: "
@@ -7501,14 +7529,9 @@ void App::ChangeSetting(int row, int dir, bool press) {
         }
         return;
     case kSetRescan:
-        if (press && (source_usb || source_pc)) {
-            if (!usb_scanning) {
-                if (source_usb) {
-                    StopViewScan(); // (one reader of the drive at a time)
-                    Platform::UsbClose(); // (the drive read again, on its thread: listed when that ends)
-                }
-                StartUsbScan();
-            }
+        if (press && ListsRemote()) {
+            std::remove(OnCard(std::string{kCache} + "/library.txt").c_str());
+            RefreshSources();
             return;
         }
         if (press) {
@@ -7615,7 +7638,7 @@ void App::CycleSource(int dir) {
         Notice("Games from the SD card only: turn on a USB drive or a PC in Settings, USB drive and PC");
         return;
     }
-    SetSource(((Source() + dir) % 3 + 3) % 3, dir);
+    SetSource(SourceSelection::Next(Source(), dir, use_usb, use_net), dir);
 }
 
 std::string App::SourcesText() const {
@@ -7655,20 +7678,20 @@ std::vector<App::Row> App::SourcesRows() {
         return rows; // (asked as the menu first starts: only which)
     }
     if (use_usb || use_net) {
-        add(kSrcFrom, {"Games from", source_pc ? "PC (network)" : source_usb ? "USB drive" : "SD card",
-                       "Where the games listed now are: the SD card or one of those turned on. Y anywhere in the settings goes "
+        add(kSrcFrom, {"Games from", SourceLabel(),
+                       "Choose SD, USB, PC, or All sources for one combined shelf of enabled devices. Y anywhere in the settings goes "
                        "to the next.",
                        true});
     }
     if (use_usb) {
-        std::string value = source_usb ? "No drive" : "Not in use";
+        std::string value = ListsUsb() ? "No drive" : "Not in use";
         std::string help = "How fast the USB drive reads, measured each time it is opened: what games may be run from it. Games of "
                            "the first Switch are the ones advised from a USB drive; Switch 2 games are made for storage many "
                            "times faster, and from most drives they load slowly and may fail. Under " +
                            SpeedText(kUsbTooSlow) + " is too slow for any game. A measures it again.";
-        if (source_usb && usb_scanning) {
+        if (ListsUsb() && usb_scanning) {
             value = "Measuring...";
-        } else if (source_usb && usb_speed.row > 0) {
+        } else if (ListsUsb() && usb_speed.row > 0) {
             const std::string link = UsbLinkName(usb_speed.packet);
             value = SpeedText(usb_speed.row) + (link.empty() ? "" : " (" + link + ")");
             help = "Now: " + SpeedText(usb_speed.row) + " in a row" +
@@ -7678,16 +7701,16 @@ std::vector<App::Row> App::SourcesRows() {
         add(kSrcUsbSpeed, {"USB drive speed", value, help, false});
     }
     if (use_net) {
-        std::string value = source_pc ? "No PC" : "Not in use";
+        std::string value = ListsPc() ? "No PC" : "Not in use";
         std::string help = "How fast the PC serves this console, measured each time its games are listed, as a game reads: what "
                            "games may be run from it. Under " + SpeedText(kUsbTooSlow) + " is too slow for any game. A measures "
                            "it again.";
-        if (source_pc && usb_scanning) {
+        if (ListsPc() && usb_scanning) {
             value = "Measuring...";
-        } else if (source_pc && usb_speed.row > 0) {
-            value = SpeedText(usb_speed.row) + (pc_wifi ? " (Wi-Fi)" : " (cable)");
-            help = "Now: " + SpeedText(usb_speed.row) + (pc_wifi ? " over Wi-Fi. " : " over the cable. ") +
-                   UsbSpeedVerdict(usb_speed.row) + " " + help;
+        } else if (ListsPc() && pc_speed.row > 0) {
+            value = SpeedText(pc_speed.row) + (pc_wifi ? " (Wi-Fi)" : " (cable)");
+            help = "Now: " + SpeedText(pc_speed.row) + (pc_wifi ? " over Wi-Fi. " : " over the cable. ") +
+                   UsbSpeedVerdict(pc_speed.row) + " " + help;
         }
         add(kSrcPcSpeed, {"PC speed", value, help, false});
         add(kSrcPcHost, {"PC address", !pc_host.empty() ? pc_host : pc_found.empty() ? "Found by itself" : pc_found + " (found)",
@@ -7708,8 +7731,10 @@ void App::ChangeSources(int id, int dir, bool press) {
         sources_known = true;
         settings_changed = true;
         Sound::Effect("toggle");
-        if (!on && Source() == (id == kSrcUsb ? 1 : 2)) {
-            SetSource(0); // (the one turned off was in use: the SD card's games)
+        if ((!on && Source() == (id == kSrcUsb ? 1 : 2)) || (source_all && !use_usb && !use_net)) {
+            SetSource(0);
+        } else if (source_all) {
+            RefreshSources();
         }
         return;
     }
@@ -7719,15 +7744,11 @@ void App::ChangeSources(int id, int dir, bool press) {
     case kSrcUsbSpeed:
     case kSrcPcSpeed:
         if (press) {
-            if (Source() != (id == kSrcUsbSpeed ? 1 : 2)) {
+            if (!(id == kSrcUsbSpeed ? ListsUsb() : ListsPc())) {
                 Notice(id == kSrcUsbSpeed ? "Games from is not the USB drive: set it to the drive to measure it"
                                           : "Games from is not the PC: set it to the PC to measure it");
             } else if (!usb_scanning) {
-                if (source_usb) {
-                    StopViewScan(); // (one reader of the drive at a time)
-                    Platform::UsbClose(); // (opened again: measured again)
-                }
-                StartUsbScan();
+                RefreshSources();
             }
         }
         return;
@@ -7737,9 +7758,7 @@ void App::ChangeSources(int id, int dir, bool press) {
             if (Platform::AskText("The PC's address (auto: found by itself)", pc_host, typed)) {
                 pc_host = typed == "auto" || typed == "Auto" || typed == "AUTO" ? std::string{} : typed;
                 settings_changed = true;
-                if (source_pc) {
-                    StartUsbScan(); // (its games listed again, from there)
-                }
+                if (ListsPc()) RefreshSources();
             }
         }
         return;
@@ -8401,7 +8420,7 @@ void App::DrawShelfScreen(Canvas& c) {
         const char* heading = empty_folder ? "This folder is empty"
                               : media_on ? "No movies found"
                               : view_scanning ? "Reading this view's folders..."
-                              : usb_scanning ? (source_pc ? "Looking for the PC's games..." : "Reading the USB drive...")
+                              : usb_scanning ? (source_all ? "Reading enabled storage sources..." : source_pc ? "Looking for the PC's games..." : "Reading the USB drive...")
                               : all_games  ? "No games found"
                                            : "Nothing in this view";
         const std::string sub = empty_folder ? std::string{"B: back to the folder it is in."}
@@ -8409,7 +8428,7 @@ void App::DrawShelfScreen(Canvas& c) {
                                 : view_scanning || usb_scanning ? std::string{}
                                 : own_folders && open_group.empty() ? std::string{"Nothing found in its folders (Settings > Views). L-Stick: another view."}
                                 : !all_games ? std::string{"Press L-Stick to switch views."}
-                                : source_pc  ? (!usb_why.empty() ? "PC: " + usb_why
+                                : source_pc  ? (!pc_why.empty() ? "PC: " + pc_why
                                                                  : std::string{"Serve NSP, XCI or NUP files, or unpacked game folders, from the Companion App, or change Settings > Games from."})
                                 : source_usb ? (!usb_why.empty() ? "USB drive: " + usb_why
                                                                  : std::string{"Add NSP, XCI or NUP files, or unpacked game folders, to the USB drive, or change Settings > Games from."})
@@ -11295,7 +11314,7 @@ std::string App::StyleWords(const std::string& text) const {
             const std::string root = CardRoot();
             out += !root.empty() ? "sdmc:" + CardHere() + "/" : open_group;
         } else if (key == "source") {
-            out += source_pc ? "PC" : source_usb ? "USB" : "SD";
+            out += source_all ? "All" : source_pc ? "PC" : source_usb ? "USB" : "SD";
         } else if (!games.empty() && selected < static_cast<int>(games.size())) {
             out += GameFact(games[selected], key); // (title, publisher, version, size, kind, id, slot, start, line)
         }
@@ -11374,6 +11393,9 @@ std::string App::GameFact(const Game& game, const std::string& field) const {
         }
         if (game.size) {
             out += (out.empty() ? "" : " - ") + HumanSize(game.size);
+        }
+        if (source_all && game.IsGame()) {
+            out += (out.empty() ? "" : " - ") + std::string{!game.net_host.empty() ? "PC" : (game.Remote() || game.OnUsb()) ? "USB" : "SD"};
         }
         return out;
     }
@@ -13439,7 +13461,7 @@ void App::DrawSettings(Canvas& c) {
     font.Draw(c, x + 28, y + 78, std::string{kName} + " " + kVersion, 16, kColTextDim);
     // (the corner: where the games listed are from; Y for the next turned on)
     const bool more = use_usb || use_net;
-    const std::string from = source_pc ? "PC" : source_usb ? "USB drive" : "SD card";
+    const std::string from = SourceLabel();
     const int chip_w = 76 + font.Measure(from, 18) + (more && Labels() ? 40 : 0), chip_h = 42;
     const int chip_x = x + w - 28 - chip_w, chip_y = y + (96 - chip_h) / 2;
     c.FillRoundRect(chip_x, chip_y, chip_w, chip_h, chip_h / 2, kColSurface);

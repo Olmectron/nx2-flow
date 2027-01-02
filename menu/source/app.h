@@ -5,6 +5,7 @@
 // code runs on the console and renders the previews on a PC.
 
 #pragma once
+#include "source_selection.h"
 
 #include <array>
 #include <functional>
@@ -404,30 +405,38 @@ private:
     float frame_rate{};
     std::string pointer_note;
     std::string games_folder{kDefaultGames};
-    // menu.cfg's "source": the games listed are the card's (games_folder) or a USB drive's, never both (as WiiFlow's). The
+    // menu.cfg's "source": SD, USB, PC, or all enabled sources. The
     // drive's are game folders (exefs/ and romfs.bin), each with a small folder on the card (kUsbGames); usb_why: why the
     // drive couldn't be read, the last time it was looked at.
     bool source_usb{};
     // (or a PC's, on the local network: listed and started as a USB drive's are. pc_host: menu.cfg's "pc_host", the PC's
     // address, empty to have it found; pc_found: the PC whose games are listed, "address:port"; pc_wifi: the console reaches
     // it by Wi-Fi, with pc_bars of signal)
-    bool source_pc{};
+    bool source_pc{}, source_all{};
     std::string pc_host, pc_found;
     bool pc_wifi{};
     unsigned pc_bars{};
-    int Source() const { return source_pc ? 2 : source_usb ? 1 : 0; }
+    int Source() const { return source_all ? 3 : source_pc ? 2 : source_usb ? 1 : 0; }
+    bool ListsUsb() const { return SourceSelection::Usb(Source(), use_usb); }
+    bool ListsPc() const { return SourceSelection::Pc(Source(), use_net); }
+    bool ListsRemote() const { return ListsUsb() || ListsPc(); }
+    std::string SourceLabel() const;
     bool AskPcSpeed(const Game& game);
-    std::string usb_why;
+    std::string usb_why, pc_why;
     float usb_watch{}; // (seconds to the next look for a drive put in or taken out)
     // The drive is read on a thread of its own (app.cpp, ScanUsbDrive), so the menu keeps drawing: usb_found is what it found
     // the last time and usb_speed what it measured; usb_scanning while it runs (the menu's own thread then leaves the drive
     // alone), usb_stale when it is to be read once more as it ends.
     std::vector<UsbFound> usb_found;
     std::vector<Game> usb_files; // (the NUP, NSP and XCI files there)
-    Platform::UsbSpeed usb_speed;
+    std::vector<UsbFound> pc_games_found;
+    std::vector<Game> pc_files;
+    Platform::UsbSpeed usb_speed, pc_speed;
     bool usb_scanning{}, usb_stale{};
     std::vector<Game> UsbGames() const;
     void StartUsbScan();
+    void ClearRemoteGames();
+    void RefreshSources();
     void StopUsbScan();
     void PollUsbScan();
     // What a slow drive is asked before a start from it (Ask::UsbSpeed), and the start held meanwhile.
@@ -435,7 +444,7 @@ private:
     std::string usb_ask_path;
     bool AskUsbSpeed(const Game& game);
     void UsbSpeedAccepted();
-    /// (0 the SD card, 1 a USB drive, 2 a PC. One the kaiHEN on the card can't read games from is passed over, `step`
+    /// (0 SD, 1 USB, 2 PC, 3 all enabled sources. A disabled source is passed over, `step`
     /// on: the SD card is what is left.)
     void SetSource(int which, int step = 1);
     /// Whether games can be run from there with the kaiHEN on the card (the nx2 fork's, for a USB drive or a PC).
@@ -444,7 +453,6 @@ private:
     // always on. sources_known: menu.cfg says (else the menu asks, as it starts).
     bool use_usb{}, use_net{}, sources_known{}, sources_welcome{};
     int sources_cursor{};
-    bool SourceOn(int which) const { return which == 0 || (which == 1 ? use_usb : use_net); }
     /// The next source turned on, either way (R in the settings, the shelf's source button); said when there is none.
     void CycleSource(int dir);
     std::string SourcesText() const;
